@@ -1,0 +1,605 @@
+diff --git a/src/App.tsx b/src/App.tsx
+index dcb0889..1330475 100644
+--- a/src/App.tsx
++++ b/src/App.tsx
+@@ -2,7 +2,9 @@ import { Route, Routes } from "react-router-dom";
+ import { LoginPage } from "./features/auth/LoginPage";
+ import { ProtectedRoute } from "./features/auth/ProtectedRoute";
+ import { AppLayout } from "./layouts/AppLayout";
+-import { CoursesPage, HomePage, NotFoundPage, SessionsPage, StudentsPage } from "./pages/Placeholders";
++import { CoursesPage, HomePage, NotFoundPage, SessionsPage } from "./pages/Placeholders";
++import { StudentsPage } from "./features/students/StudentsPage";
++import { ImportPage } from "./features/students/ImportPage";
+ 
+ export default function App() {
+   return (
+@@ -13,6 +15,7 @@ export default function App() {
+           <Route path="/" element={<HomePage />} />
+           <Route path="/sessions" element={<SessionsPage />} />
+           <Route path="/students" element={<StudentsPage />} />
++          <Route path="/students/import" element={<ImportPage />} />
+           <Route path="/courses" element={<CoursesPage />} />
+           <Route path="*" element={<NotFoundPage />} />
+         </Route>
+diff --git a/src/components/Button.tsx b/src/components/Button.tsx
+new file mode 100644
+index 0000000..d6b5f70
+--- /dev/null
++++ b/src/components/Button.tsx
+@@ -0,0 +1,19 @@
++import type { ButtonHTMLAttributes } from "react";
++
++type Props = ButtonHTMLAttributes<HTMLButtonElement> & { variant?: "primary" | "ghost" | "danger" };
++
++const styles = {
++  primary: "bg-brand-600 text-white shadow-md shadow-brand-600/25 active:bg-brand-700",
++  ghost: "bg-white/60 text-brand-800 border border-white/70 active:bg-white/90",
++  danger: "bg-red-600 text-white shadow-md shadow-red-600/25 active:bg-red-700",
++};
++
++export function Button({ variant = "primary", className = "", type = "button", ...props }: Props) {
++  return (
++    <button
++      type={type}
++      className={`inline-flex items-center justify-center gap-2 rounded-2xl px-4 py-2.5 text-sm font-medium transition active:scale-[0.99] disabled:opacity-50 ${styles[variant]} ${className}`}
++      {...props}
++    />
++  );
++}
+diff --git a/src/components/Modal.tsx b/src/components/Modal.tsx
+new file mode 100644
+index 0000000..54e10da
+--- /dev/null
++++ b/src/components/Modal.tsx
+@@ -0,0 +1,25 @@
++import { useEffect, type ReactNode } from "react";
++
++type Props = { open: boolean; onClose: () => void; title: string; children: ReactNode };
++
++// Bottom sheet on phones, centred dialog on wider screens.
++export function Modal({ open, onClose, title, children }: Props) {
++  useEffect(() => {
++    if (!open) return;
++    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
++    document.addEventListener("keydown", onKey);
++    return () => document.removeEventListener("keydown", onKey);
++  }, [open, onClose]);
++
++  if (!open) return null;
++
++  return (
++    <div className="fixed inset-0 z-50 flex items-end justify-center sm:items-center" role="dialog" aria-modal="true" aria-label={title}>
++      <div className="absolute inset-0 bg-brand-900/30 backdrop-blur-sm" onClick={onClose} />
++      <div className="glass-strong relative w-full max-w-md rounded-t-3xl p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:rounded-3xl sm:p-6">
++        <h2 className="text-lg font-semibold">{title}</h2>
++        <div className="mt-4">{children}</div>
++      </div>
++    </div>
++  );
++}
+diff --git a/src/components/ui.ts b/src/components/ui.ts
+new file mode 100644
+index 0000000..d00b0cf
+--- /dev/null
++++ b/src/components/ui.ts
+@@ -0,0 +1,3 @@
++// Shared class strings so every form field looks the same.
++export const inputClass =
++  "w-full rounded-2xl border border-white/70 bg-white/70 px-4 py-3 text-base outline-none placeholder:text-brand-800/40 focus:border-brand-400 focus:ring-4 focus:ring-brand-300/40";
+diff --git a/src/features/students/ImportPage.tsx b/src/features/students/ImportPage.tsx
+new file mode 100644
+index 0000000..a3b085c
+--- /dev/null
++++ b/src/features/students/ImportPage.tsx
+@@ -0,0 +1,154 @@
++import { useState } from "react";
++import { Link, useNavigate } from "react-router-dom";
++import { useMutation } from "@tanstack/react-query";
++import { ApiError } from "../../lib/api";
++import { Button } from "../../components/Button";
++import { Spinner } from "../../components/Spinner";
++import { inputClass } from "../../components/ui";
++import { useConfirmImport } from "./hooks";
++import { studentsApi, type ImportPreview, type PreviewRow } from "./students.api";
++
++type Mode = "paste" | "file";
++
++const badge: Record<PreviewRow["status"], string> = {
++  new: "bg-green-100 text-green-800",
++  duplicate: "bg-amber-100 text-amber-800",
++  invalid: "bg-red-100 text-red-800",
++};
++const badgeLabel: Record<PreviewRow["status"], string> = { new: "New", duplicate: "Duplicate", invalid: "Invalid" };
++
++const errMsg = (e: unknown) => (e instanceof ApiError ? e.message : e ? "Something went wrong" : null);
++
++export function ImportPage() {
++  const navigate = useNavigate();
++  const [mode, setMode] = useState<Mode>("paste");
++  const [text, setText] = useState("");
++  const [file, setFile] = useState<File | null>(null);
++  const [preview, setPreview] = useState<ImportPreview | null>(null);
++
++  const previewMutation = useMutation({
++    mutationFn: () => (mode === "file" && file ? studentsApi.previewFile(file) : studentsApi.previewText(text)),
++    onSuccess: setPreview,
++  });
++  const confirm = useConfirmImport();
++
++  const newRows = preview?.rows.filter((r) => r.status === "new") ?? [];
++  const canPreview = mode === "paste" ? text.trim().length > 0 : file !== null;
++
++  function reset() {
++    setPreview(null);
++    previewMutation.reset();
++    confirm.reset();
++  }
++
++  function doConfirm() {
++    const students = newRows.map((r) => ({ name: r.name, matricNumber: r.matricNumber }));
++    confirm.mutate(students, { onSuccess: (res) => navigate("/students", { state: { imported: res.created } }) });
++  }
++
++  return (
++    <>
++      <Link to="/students" className="text-sm text-brand-700">
++        ← Students
++      </Link>
++      <h1 className="mt-2 text-2xl font-semibold">Import class list</h1>
++      <p className="mt-1 text-sm text-brand-800/70">Nothing is saved until you check the preview and confirm.</p>
++
++      {!preview && (
++        <div className="glass mt-5 rounded-3xl p-4 sm:p-6">
++          <div className="mb-4 inline-flex rounded-2xl bg-white/60 p-1" role="tablist">
++            {(["paste", "file"] as const).map((m) => (
++              <button
++                key={m}
++                role="tab"
++                aria-selected={mode === m}
++                onClick={() => setMode(m)}
++                className={`rounded-xl px-4 py-1.5 text-sm font-medium ${mode === m ? "bg-brand-600 text-white" : "text-brand-800"}`}
++              >
++                {m === "paste" ? "Paste text" : "Excel / CSV file"}
++              </button>
++            ))}
++          </div>
++
++          {mode === "paste" ? (
++            <>
++              <textarea
++                className={`${inputClass} h-56 font-mono text-sm`}
++                value={text}
++                onChange={(e) => setText(e.target.value)}
++                placeholder={"Ada Okafor, 2019/1/12345XX\nTunde Bello, 2019/1/12346XX"}
++                aria-label="Class list text"
++              />
++              <p className="mt-2 text-xs text-brand-800/60">One student per line: full name, then matric number.</p>
++            </>
++          ) : (
++            <>
++              <input
++                type="file"
++                accept=".xlsx,.xls,.csv"
++                onChange={(e) => setFile(e.target.files?.[0] ?? null)}
++                className="block w-full text-sm file:mr-3 file:rounded-xl file:border-0 file:bg-brand-600 file:px-4 file:py-2 file:text-sm file:font-medium file:text-white"
++                aria-label="Class list file"
++              />
++              <p className="mt-2 text-xs text-brand-800/60">A sheet with name and matric number columns.</p>
++            </>
++          )}
++
++          {previewMutation.isError && (
++            <p role="alert" className="mt-4 rounded-xl bg-red-50/80 px-3 py-2 text-sm text-red-700">
++              {errMsg(previewMutation.error)}
++            </p>
++          )}
++
++          <Button className="mt-5 w-full sm:w-auto" disabled={!canPreview || previewMutation.isPending} onClick={() => previewMutation.mutate()}>
++            {previewMutation.isPending ? <Spinner className="size-4 border-white/40 border-t-white" /> : "Preview"}
++          </Button>
++        </div>
++      )}
++
++      {preview && (
++        <div className="mt-5">
++          <div className="flex flex-wrap gap-2 text-sm">
++            <span className={`rounded-full px-3 py-1 ${badge.new}`}>{preview.summary.new} new</span>
++            <span className={`rounded-full px-3 py-1 ${badge.duplicate}`}>{preview.summary.duplicate} duplicate</span>
++            <span className={`rounded-full px-3 py-1 ${badge.invalid}`}>{preview.summary.invalid} invalid</span>
++          </div>
++          <p className="mt-2 text-xs text-brand-800/60">Only the new rows are imported. Duplicates and invalid rows are skipped.</p>
++
++          <ul className="glass mt-4 divide-y divide-brand-100/80 overflow-hidden rounded-3xl">
++            {preview.rows.map((r) => (
++              <li key={r.line} className="flex items-center gap-3 px-4 py-2.5">
++                <span className="w-7 shrink-0 text-xs text-brand-800/40">{r.line}</span>
++                <div className="min-w-0 flex-1">
++                  <p className="truncate text-sm font-medium">{r.name || "(no name)"}</p>
++                  <p className="font-mono text-xs text-brand-800/60">{r.matricNumber || "(no matric number)"}</p>
++                  {r.reason && <p className="text-xs text-red-700">{r.reason}</p>}
++                </div>
++                <span className={`shrink-0 rounded-full px-2.5 py-0.5 text-xs font-medium ${badge[r.status]}`}>{badgeLabel[r.status]}</span>
++              </li>
++            ))}
++          </ul>
++
++          {confirm.isError && (
++            <p role="alert" className="mt-4 rounded-xl bg-red-50/80 px-3 py-2 text-sm text-red-700">
++              {errMsg(confirm.error)}
++            </p>
++          )}
++
++          <div className="mt-5 flex gap-3">
++            <Button variant="ghost" onClick={reset}>
++              Start over
++            </Button>
++            <Button className="flex-1 sm:flex-none" disabled={newRows.length === 0 || confirm.isPending} onClick={doConfirm}>
++              {confirm.isPending ? (
++                <Spinner className="size-4 border-white/40 border-t-white" />
++              ) : (
++                `Import ${newRows.length} student${newRows.length === 1 ? "" : "s"}`
++              )}
++            </Button>
++          </div>
++        </div>
++      )}
++    </>
++  );
++}
+diff --git a/src/features/students/StudentFormModal.tsx b/src/features/students/StudentFormModal.tsx
+new file mode 100644
+index 0000000..5f472a2
+--- /dev/null
++++ b/src/features/students/StudentFormModal.tsx
+@@ -0,0 +1,66 @@
++import { useState, type FormEvent } from "react";
++import { ApiError } from "../../lib/api";
++import { Button } from "../../components/Button";
++import { Modal } from "../../components/Modal";
++import { Spinner } from "../../components/Spinner";
++import { inputClass } from "../../components/ui";
++import { useCreateStudent, useUpdateStudent } from "./hooks";
++import type { Student } from "./students.api";
++
++type Props = { open: boolean; onClose: () => void; student: Student | null };
++
++// The parent changes `key` on every open, so the fields and any old error start fresh.
++export function StudentFormModal({ open, onClose, student }: Props) {
++  const [name, setName] = useState(student?.name ?? "");
++  const [matricNumber, setMatricNumber] = useState(student?.matricNumber ?? "");
++  const create = useCreateStudent();
++  const update = useUpdateStudent();
++  const mutation = student ? update : create;
++
++  async function onSubmit(e: FormEvent) {
++    e.preventDefault();
++    const input = { name: name.trim(), matricNumber: matricNumber.trim() };
++    if (student) await update.mutateAsync({ id: student.id, input }).then(onClose, () => {});
++    else await create.mutateAsync(input).then(onClose, () => {});
++  }
++
++  const error = mutation.error instanceof ApiError ? mutation.error.message : mutation.error ? "Something went wrong" : null;
++
++  return (
++    <Modal open={open} onClose={onClose} title={student ? "Edit student" : "Add student"}>
++      <form onSubmit={onSubmit} noValidate>
++        <label htmlFor="s-name" className="block text-sm font-medium">
++          Full name
++        </label>
++        <input id="s-name" className={`${inputClass} mt-1`} value={name} onChange={(e) => setName(e.target.value)} autoFocus />
++
++        <label htmlFor="s-matric" className="mt-4 block text-sm font-medium">
++          Matric number
++        </label>
++        <input
++          id="s-matric"
++          className={`${inputClass} mt-1 uppercase`}
++          value={matricNumber}
++          onChange={(e) => setMatricNumber(e.target.value)}
++          placeholder="e.g. 2019/1/12345XX"
++          autoCapitalize="characters"
++        />
++
++        {error && (
++          <p role="alert" className="mt-4 rounded-xl bg-red-50/80 px-3 py-2 text-sm text-red-700">
++            {error}
++          </p>
++        )}
++
++        <div className="mt-6 flex gap-3">
++          <Button variant="ghost" className="flex-1" onClick={onClose}>
++            Cancel
++          </Button>
++          <Button type="submit" className="flex-1" disabled={mutation.isPending || !name.trim() || !matricNumber.trim()}>
++            {mutation.isPending ? <Spinner className="size-4 border-white/40 border-t-white" /> : "Save"}
++          </Button>
++        </div>
++      </form>
++    </Modal>
++  );
++}
+diff --git a/src/features/students/StudentsPage.tsx b/src/features/students/StudentsPage.tsx
+new file mode 100644
+index 0000000..3a8c007
+--- /dev/null
++++ b/src/features/students/StudentsPage.tsx
+@@ -0,0 +1,153 @@
++import { useMemo, useState } from "react";
++import { Link, useLocation } from "react-router-dom";
++import { ApiError } from "../../lib/api";
++import { Button } from "../../components/Button";
++import { Modal } from "../../components/Modal";
++import { Spinner } from "../../components/Spinner";
++import { inputClass } from "../../components/ui";
++import { useRemoveStudent, useStudents } from "./hooks";
++import { StudentFormModal } from "./StudentFormModal";
++import type { Student } from "./students.api";
++
++export function StudentsPage() {
++  const { data, isPending, isError, error, refetch } = useStudents();
++  const remove = useRemoveStudent();
++  const imported = (useLocation().state as { imported?: number } | null)?.imported;
++
++  const [search, setSearch] = useState("");
++  const [formOpen, setFormOpen] = useState(false);
++  const [formKey, setFormKey] = useState(0); // new key on every open = fresh fields and errors
++  const [editing, setEditing] = useState<Student | null>(null);
++  const [removing, setRemoving] = useState<Student | null>(null);
++
++  const filtered = useMemo(() => {
++    const q = search.trim().toLowerCase();
++    if (!data) return [];
++    return q ? data.filter((s) => s.name.toLowerCase().includes(q) || s.matricNumber.toLowerCase().includes(q)) : data;
++  }, [data, search]);
++
++  const openAdd = () => {
++    setEditing(null);
++    setFormKey((k) => k + 1);
++    setFormOpen(true);
++  };
++  const openEdit = (s: Student) => {
++    setEditing(s);
++    setFormKey((k) => k + 1);
++    setFormOpen(true);
++  };
++
++  return (
++    <>
++      <div className="mb-5 flex items-end justify-between gap-3">
++        <div>
++          <h1 className="text-2xl font-semibold">Students</h1>
++          <p className="mt-1 text-sm text-brand-800/70">{data ? `${data.length} in your class list` : "Your class list."}</p>
++        </div>
++        <div className="flex gap-2">
++          <Link
++            to="/students/import"
++            className="inline-flex items-center rounded-2xl border border-white/70 bg-white/60 px-4 py-2.5 text-sm font-medium text-brand-800 active:bg-white/90"
++          >
++            Import
++          </Link>
++          <Button onClick={openAdd}>Add</Button>
++        </div>
++      </div>
++
++      {imported !== undefined && (
++        <p role="status" className="mb-4 rounded-2xl bg-green-50/80 px-4 py-3 text-sm text-green-800">
++          Imported {imported} student{imported === 1 ? "" : "s"}.
++        </p>
++      )}
++
++      {isPending && (
++        <div className="grid place-items-center py-16">
++          <Spinner className="size-8" />
++        </div>
++      )}
++
++      {isError && (
++        <div className="glass rounded-3xl p-6 text-center">
++          <p className="font-medium">Couldn't load students</p>
++          <p className="mt-1 text-sm text-brand-800/70">{error instanceof ApiError ? error.message : "Try again."}</p>
++          <Button className="mt-4" onClick={() => refetch()}>
++            Try again
++          </Button>
++        </div>
++      )}
++
++      {data && data.length === 0 && (
++        <div className="glass rounded-3xl px-6 py-14 text-center">
++          <p className="font-medium">No students yet</p>
++          <p className="mt-1 text-sm text-brand-800/60">Import your class list from Excel, CSV or pasted text, or add one by one.</p>
++          <div className="mt-5 flex justify-center gap-2">
++            <Link to="/students/import" className="rounded-2xl bg-brand-600 px-4 py-2.5 text-sm font-medium text-white">
++              Import class list
++            </Link>
++            <Button variant="ghost" onClick={openAdd}>
++              Add student
++            </Button>
++          </div>
++        </div>
++      )}
++
++      {data && data.length > 0 && (
++        <>
++          <input
++            className={`${inputClass} mb-4`}
++            type="search"
++            placeholder="Search name or matric number"
++            value={search}
++            onChange={(e) => setSearch(e.target.value)}
++            aria-label="Search students"
++          />
++
++          {filtered.length === 0 ? (
++            <p className="py-10 text-center text-sm text-brand-800/60">No match for "{search}"</p>
++          ) : (
++            <ul className="glass divide-y divide-brand-100/80 overflow-hidden rounded-3xl">
++              {filtered.map((s) => (
++                <li key={s.id} className="flex items-center gap-3 px-4 py-3">
++                  <div className="min-w-0 flex-1">
++                    <p className="truncate font-medium">{s.name}</p>
++                    <p className="font-mono text-xs text-brand-800/60">{s.matricNumber}</p>
++                  </div>
++                  <button onClick={() => openEdit(s)} className="rounded-xl px-3 py-1.5 text-sm text-brand-700 active:bg-brand-100/70">
++                    Edit
++                  </button>
++                  <button onClick={() => setRemoving(s)} className="rounded-xl px-3 py-1.5 text-sm text-red-600 active:bg-red-50">
++                    Remove
++                  </button>
++                </li>
++              ))}
++            </ul>
++          )}
++        </>
++      )}
++
++      <StudentFormModal key={formKey} open={formOpen} onClose={() => setFormOpen(false)} student={editing} />
++
++      <Modal open={removing !== null} onClose={() => setRemoving(null)} title="Remove student?">
++        <p className="text-sm text-brand-800/80">
++          <strong>{removing?.name}</strong> will be removed from your class list. Past attendance records that include them stay
++          unchanged.
++        </p>
++        {remove.isError && <p className="mt-3 text-sm text-red-700">Couldn't remove. Try again.</p>}
++        <div className="mt-6 flex gap-3">
++          <Button variant="ghost" className="flex-1" onClick={() => setRemoving(null)}>
++            Cancel
++          </Button>
++          <Button
++            variant="danger"
++            className="flex-1"
++            disabled={remove.isPending}
++            onClick={() => removing && remove.mutate(removing.id, { onSuccess: () => setRemoving(null) })}
++          >
++            {remove.isPending ? <Spinner className="size-4 border-white/40 border-t-white" /> : "Remove"}
++          </Button>
++        </div>
++      </Modal>
++    </>
++  );
++}
+diff --git a/src/features/students/hooks.ts b/src/features/students/hooks.ts
+new file mode 100644
+index 0000000..0e37686
+--- /dev/null
++++ b/src/features/students/hooks.ts
+@@ -0,0 +1,34 @@
++import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
++import { studentsApi, type StudentInput } from "./students.api";
++
++const KEY = ["students"] as const;
++
++export const useStudents = () => useQuery({ queryKey: KEY, queryFn: studentsApi.list });
++
++function useInvalidate() {
++  const qc = useQueryClient();
++  return () => qc.invalidateQueries({ queryKey: KEY });
++}
++
++export function useCreateStudent() {
++  const invalidate = useInvalidate();
++  return useMutation({ mutationFn: (input: StudentInput) => studentsApi.create(input), onSuccess: invalidate });
++}
++
++export function useUpdateStudent() {
++  const invalidate = useInvalidate();
++  return useMutation({
++    mutationFn: ({ id, input }: { id: string; input: StudentInput }) => studentsApi.update(id, input),
++    onSuccess: invalidate,
++  });
++}
++
++export function useRemoveStudent() {
++  const invalidate = useInvalidate();
++  return useMutation({ mutationFn: (id: string) => studentsApi.remove(id), onSuccess: invalidate });
++}
++
++export function useConfirmImport() {
++  const invalidate = useInvalidate();
++  return useMutation({ mutationFn: (students: StudentInput[]) => studentsApi.confirmImport(students), onSuccess: invalidate });
++}
+diff --git a/src/features/students/students.api.ts b/src/features/students/students.api.ts
+new file mode 100644
+index 0000000..994c99e
+--- /dev/null
++++ b/src/features/students/students.api.ts
+@@ -0,0 +1,44 @@
++import { api } from "../../lib/api";
++
++export type Student = { id: string; name: string; matricNumber: string };
++export type StudentInput = { name: string; matricNumber: string };
++
++export type PreviewRow = {
++  line: number;
++  name: string;
++  matricNumber: string;
++  status: "new" | "duplicate" | "invalid";
++  reason?: string;
++};
++
++export type ImportPreview = {
++  rows: PreviewRow[];
++  summary: { total: number; new: number; duplicate: number; invalid: number };
++};
++
++/*
++ * Every call to the students endpoints lives in this one file. If the backend routes or
++ * response shapes differ from these, this is the only place that needs changing.
++ */
++export const studentsApi = {
++  list: () => api<{ students: Student[] }>("/students").then((d) => d.students),
++
++  create: (input: StudentInput) =>
++    api<{ student: Student }>("/students", { method: "POST", body: input }).then((d) => d.student),
++
++  update: (id: string, input: StudentInput) =>
++    api<{ student: Student }>(`/students/${id}`, { method: "PATCH", body: input }).then((d) => d.student),
++
++  remove: (id: string) => api<unknown>(`/students/${id}`, { method: "DELETE" }),
++
++  previewText: (text: string) => api<ImportPreview>("/students/import/preview", { method: "POST", body: { text } }),
++
++  previewFile: (file: File) => {
++    const form = new FormData();
++    form.append("file", file);
++    return api<ImportPreview>("/students/import/preview", { method: "POST", body: form });
++  },
++
++  confirmImport: (students: StudentInput[]) =>
++    api<{ created: number }>("/students/import/confirm", { method: "POST", body: { students } }),
++};
+diff --git a/src/lib/api.ts b/src/lib/api.ts
+index 97f6069..5a3fd4e 100644
+--- a/src/lib/api.ts
++++ b/src/lib/api.ts
+@@ -81,10 +81,11 @@ export async function api<T>(path: string, { method = "GET", body, auth = true }
+       method,
+       credentials: "include",
+       headers: {
+-        ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
++        // FormData (file uploads) sets its own multipart header; JSON bodies need ours.
++        ...(body !== undefined && !(body instanceof FormData) ? { "Content-Type": "application/json" } : {}),
+         ...(auth && accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+       },
+-      body: body !== undefined ? JSON.stringify(body) : undefined,
++      body: body === undefined ? undefined : body instanceof FormData ? body : JSON.stringify(body),
+     }).catch(() => {
+       throw networkError();
+     });
+diff --git a/src/pages/Placeholders.tsx b/src/pages/Placeholders.tsx
+index edaba7c..f257f63 100644
+--- a/src/pages/Placeholders.tsx
++++ b/src/pages/Placeholders.tsx
+@@ -35,13 +35,6 @@ export const SessionsPage = () => (
+   </>
+ );
+ 
+-export const StudentsPage = () => (
+-  <>
+-    <PageHeader title="Students" subtitle="Your class list." />
+-    <ComingSoon what="Students and import" />
+-  </>
+-);
+-
+ export const CoursesPage = () => (
+   <>
+     <PageHeader title="Courses" subtitle="The courses you take attendance for." />

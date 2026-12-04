@@ -1,3 +1,27 @@
+import { Route, Routes } from "react-router-dom";
+import { LoginPage } from "./features/auth/LoginPage";
+import { ProtectedRoute } from "./features/auth/ProtectedRoute";
+import { AppLayout } from "./layouts/AppLayout";
+import { NotFoundPage, SessionsPage } from "./pages/Placeholders";
+import { HomePage } from "./features/home/HomePage";
+import { CoursesPage } from "./features/courses/CoursesPage";
+import { StudentsPage } from "./features/students/StudentsPage";
+import { ImportPage } from "./features/students/ImportPage";
+
 export default function App() {
-  return <h1 className="p-6 text-2xl font-bold text-purple-700">Attendance</h1>
+  return (
+    <Routes>
+      <Route path="/login" element={<LoginPage />} />
+      <Route element={<ProtectedRoute />}>
+        <Route element={<AppLayout />}>
+          <Route path="/" element={<HomePage />} />
+          <Route path="/sessions" element={<SessionsPage />} />
+          <Route path="/students" element={<StudentsPage />} />
+          <Route path="/students/import" element={<ImportPage />} />
+          <Route path="/courses" element={<CoursesPage />} />
+          <Route path="*" element={<NotFoundPage />} />
+        </Route>
+      </Route>
+    </Routes>
+  );
 }

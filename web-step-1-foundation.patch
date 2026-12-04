@@ -1,0 +1,231 @@
+diff --git a/index.html b/index.html
+index de9b0f9..ede8258 100644
+--- a/index.html
++++ b/index.html
+@@ -3,8 +3,9 @@
+   <head>
+     <meta charset="UTF-8" />
+     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+-    <title>attendance-web</title>
++    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
++    <meta name="theme-color" content="#6d3bb8" />
++    <title>Attendance</title>
+   </head>
+   <body>
+     <div id="root"></div>
+diff --git a/src/index.css b/src/index.css
+index f1d8c73..90e5fbd 100644
+--- a/src/index.css
++++ b/src/index.css
+@@ -1 +1,57 @@
+ @import "tailwindcss";
++
++/* School purple. Change the shade here and the whole app follows. */
++@theme {
++  --color-brand-50: #f6f2fd;
++  --color-brand-100: #ece4fa;
++  --color-brand-200: #d9c9f4;
++  --color-brand-300: #bea3ec;
++  --color-brand-400: #9f77df;
++  --color-brand-500: #8350cf;
++  --color-brand-600: #6d3bb8;
++  --color-brand-700: #5b2f9a;
++  --color-brand-800: #4a277c;
++  --color-brand-900: #3a1f60;
++
++  /* Attendance status colours stay separate from the brand purple on purpose. */
++  --color-present: #16a34a;
++  --color-absent: #dc2626;
++
++  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
++}
++
++html,
++body,
++#root {
++  min-height: 100%;
++}
++
++body {
++  margin: 0;
++  color: var(--color-brand-900);
++  background-color: var(--color-brand-50);
++  /* Soft purple glow behind everything so the glass has something to blur. */
++  background-image:
++    radial-gradient(60rem 40rem at 10% -10%, var(--color-brand-200), transparent 60%),
++    radial-gradient(50rem 40rem at 100% 10%, var(--color-brand-300), transparent 55%),
++    radial-gradient(40rem 30rem at 50% 110%, var(--color-brand-200), transparent 60%);
++  background-attachment: fixed;
++  -webkit-tap-highlight-color: transparent;
++}
++
++/* Glassmorphism building blocks */
++@utility glass {
++  background-color: rgb(255 255 255 / 0.55);
++  -webkit-backdrop-filter: blur(18px) saturate(160%);
++  backdrop-filter: blur(18px) saturate(160%);
++  border: 1px solid rgb(255 255 255 / 0.6);
++  box-shadow: 0 8px 32px rgb(91 47 154 / 0.14);
++}
++
++@utility glass-strong {
++  background-color: rgb(255 255 255 / 0.72);
++  -webkit-backdrop-filter: blur(24px) saturate(180%);
++  backdrop-filter: blur(24px) saturate(180%);
++  border: 1px solid rgb(255 255 255 / 0.7);
++  box-shadow: 0 8px 32px rgb(91 47 154 / 0.18);
++}
+diff --git a/src/lib/api.ts b/src/lib/api.ts
+new file mode 100644
+index 0000000..97f6069
+--- /dev/null
++++ b/src/lib/api.ts
+@@ -0,0 +1,102 @@
++import type { ApiFailure, ApiSuccess, SessionData } from "../types/api";
++
++const BASE = "/api";
++
++export class ApiError extends Error {
++  status: number;
++  code: string;
++  details?: unknown;
++
++  constructor(status: number, code: string, message: string, details?: unknown) {
++    super(message);
++    this.name = "ApiError";
++    this.status = status;
++    this.code = code;
++    this.details = details;
++  }
++}
++
++/* ---- Access token: lives in memory only, never in localStorage ---- */
++let accessToken: string | null = null;
++export const setAccessToken = (token: string | null) => {
++  accessToken = token;
++};
++
++/* Called when the session is truly over (refresh failed), so the UI can go to /login. */
++let onSessionExpired: (() => void) | null = null;
++export const setSessionExpiredHandler = (fn: (() => void) | null) => {
++  onSessionExpired = fn;
++};
++
++const networkError = () => new ApiError(0, "NETWORK", "Can't reach the server. Check your connection.");
++
++async function parse<T>(res: Response): Promise<T> {
++  let body: ApiSuccess<T> | ApiFailure | null = null;
++  try {
++    body = (await res.json()) as ApiSuccess<T> | ApiFailure;
++  } catch {
++    /* non-JSON response */
++  }
++  if (!res.ok || !body || !body.success) {
++    const err = body && !body.success ? body.error : null;
++    throw new ApiError(res.status, err?.code ?? "UNKNOWN", err?.message ?? "Something went wrong", err?.details);
++  }
++  return body.data;
++}
++
++/*
++ * One refresh at a time. If five requests all get a 401 together they share a single
++ * /refresh call. Two parallel calls would look like refresh-token reuse to the backend.
++ */
++let refreshing: Promise<SessionData | null> | null = null;
++
++async function doRefresh(): Promise<SessionData | null> {
++  let res: Response;
++  try {
++    res = await fetch(`${BASE}/auth/refresh`, { method: "POST", credentials: "include" });
++  } catch {
++    throw networkError(); // offline is not the same as logged out
++  }
++  if (res.status === 401 || res.status === 403) {
++    setAccessToken(null);
++    return null;
++  }
++  const data = await parse<SessionData>(res); // throws on 5xx
++  setAccessToken(data.accessToken);
++  return data;
++}
++
++export function refreshSession(): Promise<SessionData | null> {
++  refreshing ??= doRefresh().finally(() => {
++    refreshing = null;
++  });
++  return refreshing;
++}
++
++type Options = { method?: string; body?: unknown; auth?: boolean };
++
++export async function api<T>(path: string, { method = "GET", body, auth = true }: Options = {}): Promise<T> {
++  const send = () =>
++    fetch(`${BASE}${path}`, {
++      method,
++      credentials: "include",
++      headers: {
++        ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
++        ...(auth && accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
++      },
++      body: body !== undefined ? JSON.stringify(body) : undefined,
++    }).catch(() => {
++      throw networkError();
++    });
++
++  let res = await send();
++
++  // Access token expired: refresh once, then retry the original request once.
++  if (res.status === 401 && auth) {
++    const session = await refreshSession();
++    if (session) res = await send();
++    else onSessionExpired?.();
++  }
++
++  return parse<T>(res);
++}
+diff --git a/src/lib/queryClient.ts b/src/lib/queryClient.ts
+new file mode 100644
+index 0000000..5a8f96a
+--- /dev/null
++++ b/src/lib/queryClient.ts
+@@ -0,0 +1,13 @@
++import { QueryClient } from "@tanstack/react-query";
++import { ApiError } from "./api";
++
++export const queryClient = new QueryClient({
++  defaultOptions: {
++    queries: {
++      staleTime: 30_000,
++      refetchOnWindowFocus: false,
++      // Don't hammer the API on client errors (4xx); retry once on network/server trouble.
++      retry: (count, err) => !(err instanceof ApiError && err.status >= 400 && err.status < 500) && count < 1,
++    },
++  },
++});
+diff --git a/src/types/api.ts b/src/types/api.ts
+new file mode 100644
+index 0000000..6bdd154
+--- /dev/null
++++ b/src/types/api.ts
+@@ -0,0 +1,20 @@
++// Shapes returned by the Express backend. Keep these in sync with the API.
++
++export type Rep = {
++  id: string;
++  email: string;
++  name: string;
++};
++
++export type SessionData = {
++  accessToken: string;
++  expiresIn: number; // seconds
++  rep: Rep;
++};
++
++export type ApiSuccess<T> = { success: true; data: T };
++
++export type ApiFailure = {
++  success: false;
++  error: { code: string; message: string; details?: unknown };
++};

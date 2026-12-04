@@ -1,0 +1,274 @@
+diff --git a/src/App.tsx b/src/App.tsx
+index 1330475..0db50c7 100644
+--- a/src/App.tsx
++++ b/src/App.tsx
+@@ -2,7 +2,8 @@ import { Route, Routes } from "react-router-dom";
+ import { LoginPage } from "./features/auth/LoginPage";
+ import { ProtectedRoute } from "./features/auth/ProtectedRoute";
+ import { AppLayout } from "./layouts/AppLayout";
+-import { CoursesPage, HomePage, NotFoundPage, SessionsPage } from "./pages/Placeholders";
++import { HomePage, NotFoundPage, SessionsPage } from "./pages/Placeholders";
++import { CoursesPage } from "./features/courses/CoursesPage";
+ import { StudentsPage } from "./features/students/StudentsPage";
+ import { ImportPage } from "./features/students/ImportPage";
+ 
+diff --git a/src/features/courses/CourseFormModal.tsx b/src/features/courses/CourseFormModal.tsx
+new file mode 100644
+index 0000000..c7b8e34
+--- /dev/null
++++ b/src/features/courses/CourseFormModal.tsx
+@@ -0,0 +1,73 @@
++import { useState, type FormEvent } from "react";
++import { ApiError } from "../../lib/api";
++import { Button } from "../../components/Button";
++import { Modal } from "../../components/Modal";
++import { Spinner } from "../../components/Spinner";
++import { inputClass } from "../../components/ui";
++import { useCreateCourse, useUpdateCourse } from "./hooks";
++import type { Course } from "./courses.api";
++
++type Props = { open: boolean; onClose: () => void; course: Course | null };
++
++// The parent changes `key` on every open, so the fields and any old error start fresh.
++export function CourseFormModal({ open, onClose, course }: Props) {
++  const [code, setCode] = useState(course?.code ?? "");
++  const [title, setTitle] = useState(course?.title ?? "");
++  const create = useCreateCourse();
++  const update = useUpdateCourse();
++  const mutation = course ? update : create;
++
++  async function onSubmit(e: FormEvent) {
++    e.preventDefault();
++    const input = { code: code.trim(), title: title.trim() };
++    if (course) await update.mutateAsync({ id: course.id, input }).then(onClose, () => {});
++    else await create.mutateAsync(input).then(onClose, () => {});
++  }
++
++  const error = mutation.error instanceof ApiError ? mutation.error.message : mutation.error ? "Something went wrong" : null;
++
++  return (
++    <Modal open={open} onClose={onClose} title={course ? "Edit course" : "Add course"}>
++      <form onSubmit={onSubmit} noValidate>
++        <label htmlFor="c-code" className="block text-sm font-medium">
++          Course code
++        </label>
++        <input
++          id="c-code"
++          className={`${inputClass} mt-1 uppercase`}
++          value={code}
++          onChange={(e) => setCode(e.target.value)}
++          placeholder="e.g. CSC 301"
++          autoCapitalize="characters"
++          autoFocus
++        />
++
++        <label htmlFor="c-title" className="mt-4 block text-sm font-medium">
++          Course title
++        </label>
++        <input
++          id="c-title"
++          className={`${inputClass} mt-1`}
++          value={title}
++          onChange={(e) => setTitle(e.target.value)}
++          placeholder="e.g. Operating Systems"
++        />
++
++        {error && (
++          <p role="alert" className="mt-4 rounded-xl bg-red-50/80 px-3 py-2 text-sm text-red-700">
++            {error}
++          </p>
++        )}
++
++        <div className="mt-6 flex gap-3">
++          <Button variant="ghost" className="flex-1" onClick={onClose}>
++            Cancel
++          </Button>
++          <Button type="submit" className="flex-1" disabled={mutation.isPending || !code.trim() || !title.trim()}>
++            {mutation.isPending ? <Spinner className="size-4 border-white/40 border-t-white" /> : "Save"}
++          </Button>
++        </div>
++      </form>
++    </Modal>
++  );
++}
+diff --git a/src/features/courses/CoursesPage.tsx b/src/features/courses/CoursesPage.tsx
+new file mode 100644
+index 0000000..33a8d8e
+--- /dev/null
++++ b/src/features/courses/CoursesPage.tsx
+@@ -0,0 +1,103 @@
++import { useState } from "react";
++import { ApiError } from "../../lib/api";
++import { Button } from "../../components/Button";
++import { Modal } from "../../components/Modal";
++import { Spinner } from "../../components/Spinner";
++import { useCourses, useRemoveCourse } from "./hooks";
++import { CourseFormModal } from "./CourseFormModal";
++import type { Course } from "./courses.api";
++
++export function CoursesPage() {
++  const { data, isPending, isError, error, refetch } = useCourses();
++  const remove = useRemoveCourse();
++
++  const [formOpen, setFormOpen] = useState(false);
++  const [formKey, setFormKey] = useState(0);
++  const [editing, setEditing] = useState<Course | null>(null);
++  const [removing, setRemoving] = useState<Course | null>(null);
++
++  const openForm = (course: Course | null) => {
++    setEditing(course);
++    setFormKey((k) => k + 1);
++    setFormOpen(true);
++  };
++
++  return (
++    <>
++      <div className="mb-5 flex items-end justify-between gap-3">
++        <div>
++          <h1 className="text-2xl font-semibold">Courses</h1>
++          <p className="mt-1 text-sm text-brand-800/70">The courses you take attendance for.</p>
++        </div>
++        <Button onClick={() => openForm(null)}>Add</Button>
++      </div>
++
++      {isPending && (
++        <div className="grid place-items-center py-16">
++          <Spinner className="size-8" />
++        </div>
++      )}
++
++      {isError && (
++        <div className="glass rounded-3xl p-6 text-center">
++          <p className="font-medium">Couldn't load courses</p>
++          <p className="mt-1 text-sm text-brand-800/70">{error instanceof ApiError ? error.message : "Try again."}</p>
++          <Button className="mt-4" onClick={() => refetch()}>
++            Try again
++          </Button>
++        </div>
++      )}
++
++      {data && data.length === 0 && (
++        <div className="glass rounded-3xl px-6 py-14 text-center">
++          <p className="font-medium">No courses yet</p>
++          <p className="mt-1 text-sm text-brand-800/60">Add the courses you take attendance for, like CSC 301.</p>
++          <Button className="mt-5" onClick={() => openForm(null)}>
++            Add course
++          </Button>
++        </div>
++      )}
++
++      {data && data.length > 0 && (
++        <ul className="glass divide-y divide-brand-100/80 overflow-hidden rounded-3xl">
++          {data.map((c) => (
++            <li key={c.id} className="flex items-center gap-3 px-4 py-3">
++              <div className="min-w-0 flex-1">
++                <p className="font-mono text-sm font-semibold text-brand-700">{c.code}</p>
++                <p className="truncate text-sm">{c.title}</p>
++              </div>
++              <button onClick={() => openForm(c)} className="rounded-xl px-3 py-1.5 text-sm text-brand-700 active:bg-brand-100/70">
++                Edit
++              </button>
++              <button onClick={() => setRemoving(c)} className="rounded-xl px-3 py-1.5 text-sm text-red-600 active:bg-red-50">
++                Remove
++              </button>
++            </li>
++          ))}
++        </ul>
++      )}
++
++      <CourseFormModal key={formKey} open={formOpen} onClose={() => setFormOpen(false)} course={editing} />
++
++      <Modal open={removing !== null} onClose={() => setRemoving(null)} title="Remove course?">
++        <p className="text-sm text-brand-800/80">
++          <strong>{removing?.code}</strong> will be removed from your course list. Past attendance for it stays unchanged.
++        </p>
++        {remove.isError && <p className="mt-3 text-sm text-red-700">Couldn't remove. Try again.</p>}
++        <div className="mt-6 flex gap-3">
++          <Button variant="ghost" className="flex-1" onClick={() => setRemoving(null)}>
++            Cancel
++          </Button>
++          <Button
++            variant="danger"
++            className="flex-1"
++            disabled={remove.isPending}
++            onClick={() => removing && remove.mutate(removing.id, { onSuccess: () => setRemoving(null) })}
++          >
++            {remove.isPending ? <Spinner className="size-4 border-white/40 border-t-white" /> : "Remove"}
++          </Button>
++        </div>
++      </Modal>
++    </>
++  );
++}
+diff --git a/src/features/courses/courses.api.ts b/src/features/courses/courses.api.ts
+new file mode 100644
+index 0000000..b79f09a
+--- /dev/null
++++ b/src/features/courses/courses.api.ts
+@@ -0,0 +1,13 @@
++import { api } from "../../lib/api";
++
++export type Course = { id: string; code: string; title: string };
++export type CourseInput = { code: string; title: string };
++
++// All course endpoints live here. If the backend differs, this is the only file to change.
++export const coursesApi = {
++  list: () => api<{ courses: Course[] }>("/courses").then((d) => d.courses),
++  create: (input: CourseInput) => api<{ course: Course }>("/courses", { method: "POST", body: input }).then((d) => d.course),
++  update: (id: string, input: CourseInput) =>
++    api<{ course: Course }>(`/courses/${id}`, { method: "PATCH", body: input }).then((d) => d.course),
++  remove: (id: string) => api<unknown>(`/courses/${id}`, { method: "DELETE" }),
++};
+diff --git a/src/features/courses/hooks.ts b/src/features/courses/hooks.ts
+new file mode 100644
+index 0000000..b678661
+--- /dev/null
++++ b/src/features/courses/hooks.ts
+@@ -0,0 +1,29 @@
++import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
++import { coursesApi, type CourseInput } from "./courses.api";
++
++const KEY = ["courses"] as const;
++
++export const useCourses = () => useQuery({ queryKey: KEY, queryFn: coursesApi.list });
++
++function useInvalidate() {
++  const qc = useQueryClient();
++  return () => qc.invalidateQueries({ queryKey: KEY });
++}
++
++export function useCreateCourse() {
++  const invalidate = useInvalidate();
++  return useMutation({ mutationFn: (input: CourseInput) => coursesApi.create(input), onSuccess: invalidate });
++}
++
++export function useUpdateCourse() {
++  const invalidate = useInvalidate();
++  return useMutation({
++    mutationFn: ({ id, input }: { id: string; input: CourseInput }) => coursesApi.update(id, input),
++    onSuccess: invalidate,
++  });
++}
++
++export function useRemoveCourse() {
++  const invalidate = useInvalidate();
++  return useMutation({ mutationFn: (id: string) => coursesApi.remove(id), onSuccess: invalidate });
++}
+diff --git a/src/pages/Placeholders.tsx b/src/pages/Placeholders.tsx
+index f257f63..d29f676 100644
+--- a/src/pages/Placeholders.tsx
++++ b/src/pages/Placeholders.tsx
+@@ -35,13 +35,6 @@ export const SessionsPage = () => (
+   </>
+ );
+ 
+-export const CoursesPage = () => (
+-  <>
+-    <PageHeader title="Courses" subtitle="The courses you take attendance for." />
+-    <ComingSoon what="Courses" />
+-  </>
+-);
+-
+ export const NotFoundPage = () => (
+   <>
+     <PageHeader title="Page not found" subtitle="That page doesn't exist." />

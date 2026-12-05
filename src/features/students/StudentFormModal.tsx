@@ -24,7 +24,9 @@ export function StudentFormModal({ open, onClose, student }: Props) {
     else await create.mutateAsync(input).then(onClose, () => {});
   }
 
-  const error = mutation.error instanceof ApiError ? mutation.error.message : mutation.error ? "Something went wrong" : null;
+  const err = mutation.error;
+  const error =
+    err instanceof ApiError ? (err.code === "DUPLICATE" ? "A student with this matric number already exists. If you removed them earlier, they are still on file." : err.message) : err ? "Something went wrong" : null;
 
   return (
     <Modal open={open} onClose={onClose} title={student ? "Edit student" : "Add student"}>

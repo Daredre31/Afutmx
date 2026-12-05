@@ -3,6 +3,8 @@ import { Link } from "react-router-dom";
 import { useAuth } from "../auth/AuthContext";
 import { useStudents } from "../students/hooks";
 import { useCourses } from "../courses/hooks";
+import { SessionCard } from "../sessions/SessionCard";
+import { useSessions } from "../sessions/hooks";
 import { SessionsIcon } from "../../components/icons";
 
 function greeting(hour: number) {
@@ -46,6 +48,8 @@ export function HomePage() {
   const { rep } = useAuth();
   const students = useStudents();
   const courses = useCourses();
+  const sessions = useSessions();
+  const recent = (sessions.data?.pages[0]?.sessions ?? []).slice(0, 5);
 
   const [now] = useState(() => new Date());
   const firstName = rep?.name.trim().split(/\s+/)[0] ?? "";
@@ -79,7 +83,7 @@ export function HomePage() {
             {ready ? "Open a session for today's lecture and tap who is in the hall." : "Finish the setup below, then you can start your first session."}
           </p>
           <Link
-            to="/sessions"
+            to="/sessions?start=1"
             className="mt-5 inline-flex items-center justify-center rounded-2xl bg-white px-5 py-2.5 text-sm font-semibold text-brand-700 shadow-lg shadow-black/10 transition active:scale-95"
           >
             Start session
@@ -98,17 +102,34 @@ export function HomePage() {
           <ul className="glass divide-y divide-brand-100/70 overflow-hidden rounded-3xl">
             <Step done={hasStudents} to="/students/import" title="Import your class list" hint="Excel, CSV or pasted text" />
             <Step done={hasCourses} to="/courses" title="Add your courses" hint="For example CSC 301" />
-            <Step done={false} to="/sessions" title="Take your first attendance" hint="Open a session and mark who is present" />
+            <Step done={(sessions.data?.pages[0]?.total ?? 0) > 0} to="/sessions?start=1" title="Take your first attendance" hint="Open a session and mark who is present" />
           </ul>
         </section>
       )}
 
       <section>
-        <h2 className="mb-2 px-1 text-sm font-semibold text-brand-800/80">Recent sessions</h2>
-        <div className="glass rounded-3xl px-6 py-10 text-center">
-          <p className="text-sm font-medium">Nothing here yet</p>
-          <p className="mt-1 text-xs text-brand-800/60">Sessions you take will show up here with their course and date.</p>
+        <div className="mb-2 flex items-center justify-between px-1">
+          <h2 className="text-sm font-semibold text-brand-800/80">Recent sessions</h2>
+          {recent.length > 0 && (
+            <Link to="/sessions" className="text-sm text-brand-700">
+              See all
+            </Link>
+          )}
         </div>
+        {recent.length > 0 ? (
+          <ul className="glass divide-y divide-brand-100/70 overflow-hidden rounded-3xl">
+            {recent.map((s) => (
+              <SessionCard key={s.id} s={s} />
+            ))}
+          </ul>
+        ) : (
+          <div className="glass rounded-3xl px-6 py-10 text-center">
+            <p className="text-sm font-medium">{sessions.isPending ? "Loading…" : "Nothing here yet"}</p>
+            {!sessions.isPending && (
+              <p className="mt-1 text-xs text-brand-800/60">Sessions you take will show up here with their course and date.</p>
+            )}
+          </div>
+        )}
       </section>
     </div>
   );

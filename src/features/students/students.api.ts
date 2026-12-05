@@ -3,17 +3,19 @@ import { api } from "../../lib/api";
 export type Student = { id: string; name: string; matricNumber: string };
 export type StudentInput = { name: string; matricNumber: string };
 
+export type PreviewStatus = "valid" | "invalid" | "duplicate_in_file" | "already_exists";
+
 export type PreviewRow = {
-  line: number;
+  row: number;
   name: string;
   matricNumber: string;
-  status: "new" | "duplicate" | "invalid";
+  status: PreviewStatus;
   reason?: string;
 };
 
 export type ImportPreview = {
+  summary: { total: number; valid: number; invalid: number; duplicateInFile: number; alreadyExists: number };
   rows: PreviewRow[];
-  summary: { total: number; new: number; duplicate: number; invalid: number };
 };
 
 /*
@@ -21,7 +23,15 @@ export type ImportPreview = {
  * response shapes differ from these, this is the only place that needs changing.
  */
 export const studentsApi = {
-  list: () => api<{ students: Student[] }>("/students").then((d) => d.students),
+  // The API returns pages (max 200 each); fetch them all so the whole class is on screen.
+  list: async () => {
+    const all: Student[] = [];
+    for (let page = 1; ; page++) {
+      const d = await api<{ students: Student[]; totalPages: number }>(`/students?limit=200&page=${page}`);
+      all.push(...d.students);
+      if (page >= d.totalPages) return all;
+    }
+  },
 
   create: (input: StudentInput) =>
     api<{ student: Student }>("/students", { method: "POST", body: input }).then((d) => d.student),
@@ -40,5 +50,5 @@ export const studentsApi = {
   },
 
   confirmImport: (students: StudentInput[]) =>
-    api<{ created: number }>("/students/import/confirm", { method: "POST", body: { students } }),
+    api<{ inserted: number }>("/students/import/confirm", { method: "POST", body: { students } }),
 };

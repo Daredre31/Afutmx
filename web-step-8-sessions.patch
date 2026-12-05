@@ -1,0 +1,1327 @@
+diff --git a/src/App.tsx b/src/App.tsx
+index 78ff6d2..939a075 100644
+--- a/src/App.tsx
++++ b/src/App.tsx
+@@ -2,7 +2,9 @@ import { Route, Routes } from "react-router-dom";
+ import { LoginPage } from "./features/auth/LoginPage";
+ import { ProtectedRoute } from "./features/auth/ProtectedRoute";
+ import { AppLayout } from "./layouts/AppLayout";
+-import { NotFoundPage, SessionsPage } from "./pages/Placeholders";
++import { NotFoundPage } from "./pages/NotFoundPage";
++import { SessionsPage } from "./features/sessions/SessionsPage";
++import { SessionPage } from "./features/sessions/SessionPage";
+ import { HomePage } from "./features/home/HomePage";
+ import { CoursesPage } from "./features/courses/CoursesPage";
+ import { StudentsPage } from "./features/students/StudentsPage";
+@@ -16,6 +18,7 @@ export default function App() {
+         <Route element={<AppLayout />}>
+           <Route path="/" element={<HomePage />} />
+           <Route path="/sessions" element={<SessionsPage />} />
++          <Route path="/sessions/:id" element={<SessionPage />} />
+           <Route path="/students" element={<StudentsPage />} />
+           <Route path="/students/import" element={<ImportPage />} />
+           <Route path="/courses" element={<CoursesPage />} />
+diff --git a/src/features/home/HomePage.tsx b/src/features/home/HomePage.tsx
+index aa71754..7a7f284 100644
+--- a/src/features/home/HomePage.tsx
++++ b/src/features/home/HomePage.tsx
+@@ -3,6 +3,8 @@ import { Link } from "react-router-dom";
+ import { useAuth } from "../auth/AuthContext";
+ import { useStudents } from "../students/hooks";
+ import { useCourses } from "../courses/hooks";
++import { SessionCard } from "../sessions/SessionCard";
++import { useSessions } from "../sessions/hooks";
+ import { SessionsIcon } from "../../components/icons";
+ 
+ function greeting(hour: number) {
+@@ -46,6 +48,8 @@ export function HomePage() {
+   const { rep } = useAuth();
+   const students = useStudents();
+   const courses = useCourses();
++  const sessions = useSessions();
++  const recent = (sessions.data?.pages[0]?.sessions ?? []).slice(0, 5);
+ 
+   const [now] = useState(() => new Date());
+   const firstName = rep?.name.trim().split(/\s+/)[0] ?? "";
+@@ -79,7 +83,7 @@ export function HomePage() {
+             {ready ? "Open a session for today's lecture and tap who is in the hall." : "Finish the setup below, then you can start your first session."}
+           </p>
+           <Link
+-            to="/sessions"
++            to="/sessions?start=1"
+             className="mt-5 inline-flex items-center justify-center rounded-2xl bg-white px-5 py-2.5 text-sm font-semibold text-brand-700 shadow-lg shadow-black/10 transition active:scale-95"
+           >
+             Start session
+@@ -98,17 +102,34 @@ export function HomePage() {
+           <ul className="glass divide-y divide-brand-100/70 overflow-hidden rounded-3xl">
+             <Step done={hasStudents} to="/students/import" title="Import your class list" hint="Excel, CSV or pasted text" />
+             <Step done={hasCourses} to="/courses" title="Add your courses" hint="For example CSC 301" />
+-            <Step done={false} to="/sessions" title="Take your first attendance" hint="Open a session and mark who is present" />
++            <Step done={(sessions.data?.pages[0]?.total ?? 0) > 0} to="/sessions?start=1" title="Take your first attendance" hint="Open a session and mark who is present" />
+           </ul>
+         </section>
+       )}
+ 
+       <section>
+-        <h2 className="mb-2 px-1 text-sm font-semibold text-brand-800/80">Recent sessions</h2>
+-        <div className="glass rounded-3xl px-6 py-10 text-center">
+-          <p className="text-sm font-medium">Nothing here yet</p>
+-          <p className="mt-1 text-xs text-brand-800/60">Sessions you take will show up here with their course and date.</p>
++        <div className="mb-2 flex items-center justify-between px-1">
++          <h2 className="text-sm font-semibold text-brand-800/80">Recent sessions</h2>
++          {recent.length > 0 && (
++            <Link to="/sessions" className="text-sm text-brand-700">
++              See all
++            </Link>
++          )}
+         </div>
++        {recent.length > 0 ? (
++          <ul className="glass divide-y divide-brand-100/70 overflow-hidden rounded-3xl">
++            {recent.map((s) => (
++              <SessionCard key={s.id} s={s} />
++            ))}
++          </ul>
++        ) : (
++          <div className="glass rounded-3xl px-6 py-10 text-center">
++            <p className="text-sm font-medium">{sessions.isPending ? "Loading…" : "Nothing here yet"}</p>
++            {!sessions.isPending && (
++              <p className="mt-1 text-xs text-brand-800/60">Sessions you take will show up here with their course and date.</p>
++            )}
++          </div>
++        )}
+       </section>
+     </div>
+   );
+diff --git a/src/features/sessions/AttendanceQueue.ts b/src/features/sessions/AttendanceQueue.ts
+new file mode 100644
+index 0000000..282ee4e
+--- /dev/null
++++ b/src/features/sessions/AttendanceQueue.ts
+@@ -0,0 +1,152 @@
++import { ApiError } from "../../lib/api";
++import { sessionsApi } from "./sessions.api";
++
++export type SyncStatus = "saved" | "saving" | "offline" | "error";
++export type SyncSnapshot = { present: ReadonlySet<string>; status: SyncStatus; unsaved: number; error: string | null };
++
++const storageKey = (sessionId: string) => `attendance-pending:${sessionId}`;
++
++function readStored(sessionId: string): Map<string, boolean> {
++  try {
++    const raw = localStorage.getItem(storageKey(sessionId));
++    return new Map(Object.entries(raw ? (JSON.parse(raw) as Record<string, boolean>) : {}));
++  } catch {
++    return new Map();
++  }
++}
++
++/*
++ * Autosave for the marking screen.
++ *
++ *  - A tap changes the screen at once and is queued.
++ *  - Taps made close together are sent as one request.
++ *  - Requests go one at a time, so an "on" then "off" tap can never arrive out of order.
++ *  - If the network drops, the queue keeps retrying. Unsaved taps are also kept on the phone,
++ *    so a dead battery or a closed tab does not lose them: they are re-sent next time.
++ *  - The server is always the source of truth for what is saved; this only carries taps to it.
++ */
++export class AttendanceQueue {
++  private pending: Map<string, boolean>;
++  private present: Set<string>;
++  private status: SyncStatus = "saved";
++  private error: string | null = null;
++  private listeners = new Set<() => void>();
++  private inflight: Promise<void> | null = null;
++  private timer: ReturnType<typeof setTimeout> | undefined;
++  private snap: SyncSnapshot;
++
++  private readonly sessionId: string;
++
++  constructor(sessionId: string, serverPresent: string[]) {
++    this.sessionId = sessionId;
++    this.pending = readStored(sessionId);
++    this.present = new Set(serverPresent);
++    // Taps that were never saved last time are applied on top of what the server has.
++    this.pending.forEach((value, id) => (value ? this.present.add(id) : this.present.delete(id)));
++    this.snap = this.build();
++  }
++
++  /* ---- subscription (used by React's useSyncExternalStore) ---- */
++  subscribe = (listener: () => void) => {
++    this.listeners.add(listener);
++    return () => this.listeners.delete(listener);
++  };
++  getSnapshot = () => this.snap;
++
++  private build(): SyncSnapshot {
++    return { present: new Set(this.present), status: this.status, unsaved: this.pending.size, error: this.error };
++  }
++  private emit() {
++    this.snap = this.build();
++    this.listeners.forEach((l) => l());
++  }
++
++  /* ---- lifecycle ---- */
++  private onOnline = () => void this.flush();
++
++  start() {
++    window.addEventListener("online", this.onOnline);
++    if (this.pending.size > 0) void this.flush(); // re-send taps left over from last time
++  }
++
++  dispose() {
++    window.removeEventListener("online", this.onOnline);
++    clearTimeout(this.timer);
++  }
++
++  /* ---- taps ---- */
++  toggle(studentId: string) {
++    if (this.status === "error") return;
++    const next = !this.present.has(studentId);
++    if (next) this.present.add(studentId);
++    else this.present.delete(studentId);
++    this.pending.set(studentId, next);
++    this.persist();
++    this.emit();
++    clearTimeout(this.timer);
++    this.timer = setTimeout(() => void this.flush(), 300);
++  }
++
++  private persist() {
++    try {
++      if (this.pending.size === 0) localStorage.removeItem(storageKey(this.sessionId));
++      else localStorage.setItem(storageKey(this.sessionId), JSON.stringify(Object.fromEntries(this.pending)));
++    } catch {
++      /* storage can be unavailable (private mode); autosave to the server still works */
++    }
++  }
++
++  private setStatus(status: SyncStatus, error: string | null = null) {
++    this.status = status;
++    this.error = error;
++    this.emit();
++  }
++
++  /* ---- sending ---- */
++  flush(): Promise<void> {
++    clearTimeout(this.timer);
++    this.inflight ??= this.run().finally(() => {
++      this.inflight = null;
++    });
++    return this.inflight;
++  }
++
++  // Resolves true only when everything on screen is saved on the server.
++  async flushNow(): Promise<boolean> {
++    await this.flush();
++    return this.pending.size === 0 && this.status === "saved";
++  }
++
++  private async run() {
++    while (this.pending.size > 0) {
++      const batch = new Map(this.pending);
++      const add: string[] = [];
++      const remove: string[] = [];
++      batch.forEach((value, id) => (value ? add : remove).push(id));
++      this.setStatus("saving");
++
++      try {
++        await sessionsApi.mark(this.sessionId, { add, remove });
++      } catch (err) {
++        const permanent = err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 429;
++        if (permanent) {
++          // e.g. the session was locked from another device: these taps can never be saved
++          this.pending.clear();
++          this.persist();
++          this.setStatus("error", (err as ApiError).message);
++        } else {
++          this.setStatus("offline");
++          this.timer = setTimeout(() => void this.flush(), 4000);
++        }
++        return;
++      }
++
++      // Drop only the taps that were just saved; anything tapped meanwhile stays queued.
++      batch.forEach((value, id) => {
++        if (this.pending.get(id) === value) this.pending.delete(id);
++      });
++      this.persist();
++    }
++    this.setStatus("saved");
++  }
++}
+diff --git a/src/features/sessions/AuditList.tsx b/src/features/sessions/AuditList.tsx
+new file mode 100644
+index 0000000..7597a30
+--- /dev/null
++++ b/src/features/sessions/AuditList.tsx
+@@ -0,0 +1,28 @@
++import { ApiError } from "../../lib/api";
++import { formatLongDateTime } from "../../lib/format";
++import { Spinner } from "../../components/Spinner";
++import { useAudit } from "./hooks";
++
++const names = (people: { name?: string; matricNumber?: string }[]) => people.map((p) => p.name ?? "Unknown student").join(", ");
++
++// Every lock and correction is recorded on the server. This shows that record.
++export function AuditList({ sessionId, enabled }: { sessionId: string; enabled: boolean }) {
++  const { data, isPending, isError, error } = useAudit(sessionId, enabled);
++
++  if (isPending) return <Spinner className="mx-auto my-4 size-5" />;
++  if (isError) return <p className="py-2 text-sm text-red-700">{error instanceof ApiError ? error.message : "Couldn't load history"}</p>;
++
++  return (
++    <ol className="space-y-3">
++      {data.map((e, i) => (
++        <li key={i} className="rounded-2xl bg-white/50 px-4 py-3 text-sm">
++          <p className="font-medium">{e.action === "lock" ? "Locked as final" : "Corrected after locking"}</p>
++          <p className="text-xs text-brand-800/60">{formatLongDateTime(e.at)}</p>
++          {e.reason && <p className="mt-1">“{e.reason}”</p>}
++          {e.added.length > 0 && <p className="mt-1 text-green-800">Marked present: {names(e.added)}</p>}
++          {e.removed.length > 0 && <p className="mt-1 text-red-700">Marked absent: {names(e.removed)}</p>}
++        </li>
++      ))}
++    </ol>
++  );
++}
+diff --git a/src/features/sessions/LockedView.tsx b/src/features/sessions/LockedView.tsx
+new file mode 100644
+index 0000000..414af8c
+--- /dev/null
++++ b/src/features/sessions/LockedView.tsx
+@@ -0,0 +1,216 @@
++import { useMemo, useState } from "react";
++import { ApiError } from "../../lib/api";
++import { formatLongDateTime, percent } from "../../lib/format";
++import { Button } from "../../components/Button";
++import { Spinner } from "../../components/Spinner";
++import { inputClass } from "../../components/ui";
++import { AuditList } from "./AuditList";
++import { deliverFile } from "./deliver";
++import { useCorrectSession } from "./hooks";
++import { StudentRow } from "./StudentRow";
++import { sessionsApi, type SessionDetail } from "./sessions.api";
++
++type Filter = "all" | "absent" | "present";
++
++export function LockedView({ data, onReload }: { data: SessionDetail; onReload: () => void }) {
++  const { session, students } = data;
++  const correct = useCorrectSession(session.id);
++
++  const [exporting, setExporting] = useState<"pdf" | "xlsx" | null>(null);
++  const [exportError, setExportError] = useState<string | null>(null);
++
++  const [editing, setEditing] = useState(false);
++  const [changes, setChanges] = useState<Map<string, boolean>>(new Map()); // studentId -> desired state
++  const [reason, setReason] = useState("");
++  const [search, setSearch] = useState("");
++  const [filter, setFilter] = useState<Filter>("all");
++  const [showHistory, setShowHistory] = useState(false);
++
++  const total = students.length;
++  const presentNow = (id: string, saved: boolean) => (changes.has(id) ? changes.get(id)! : saved);
++  const presentCount = students.filter((s) => presentNow(s.id, s.present)).length;
++
++  const rows = useMemo(() => {
++    const q = search.trim().toLowerCase();
++    return students
++      .map((s, i) => ({ s, n: i + 1 }))
++      .filter(({ s }) => {
++        const isPresent = changes.has(s.id) ? changes.get(s.id)! : s.present;
++        if (filter === "present" && !isPresent) return false;
++        if (filter === "absent" && isPresent) return false;
++        return !q || s.name.toLowerCase().includes(q) || s.matricNumber.toLowerCase().includes(q);
++      });
++  }, [students, changes, search, filter]);
++
++  function toggle(id: string, saved: boolean) {
++    setChanges((prev) => {
++      const next = new Map(prev);
++      const current = next.has(id) ? next.get(id)! : saved;
++      if (!current === saved) next.delete(id); // tapped back to the original: no longer a change
++      else next.set(id, !current);
++      return next;
++    });
++  }
++
++  function stopEditing() {
++    setEditing(false);
++    setChanges(new Map());
++    setReason("");
++    correct.reset();
++  }
++
++  async function saveCorrection() {
++    const add = [...changes].filter(([, v]) => v).map(([id]) => id);
++    const remove = [...changes].filter(([, v]) => !v).map(([id]) => id);
++    await correct.mutateAsync({ add, remove, reason: reason.trim() }).then(stopEditing, () => {});
++  }
++
++  async function download(kind: "pdf" | "xlsx") {
++    setExporting(kind);
++    setExportError(null);
++    try {
++      const { blob, filename } = await sessionsApi.download(session.id, kind);
++      await deliverFile(blob, filename ?? `attendance.${kind}`);
++    } catch (err) {
++      setExportError(err instanceof ApiError ? err.message : "Couldn't prepare the file");
++    } finally {
++      setExporting(null);
++    }
++  }
++
++  const err = correct.error;
++  const conflict = err instanceof ApiError && err.status === 409;
++  const canSave = changes.size > 0 && reason.trim().length >= 5 && !correct.isPending;
++  const filters: [Filter, string][] = [
++    ["all", "All"],
++    ["absent", "Absent"],
++    ["present", "Present"],
++  ];
++
++  return (
++    <div className="space-y-4">
++      <section className="glass-strong rounded-3xl p-4">
++        <p className="text-3xl font-semibold tabular-nums">
++          {presentCount}
++          <span className="text-lg font-normal text-brand-800/50"> / {total} present</span>
++        </p>
++        <p className="text-sm text-brand-800/70">
++          {percent(presentCount, total)}% attendance · {total - presentCount} absent
++        </p>
++        {session.lockedAt && <p className="mt-1 text-xs text-brand-800/60">Locked {formatLongDateTime(session.lockedAt)}</p>}
++
++        {!editing && (
++          <div className="mt-4 grid grid-cols-2 gap-3">
++            <Button onClick={() => download("pdf")} disabled={exporting !== null}>
++              {exporting === "pdf" ? <Spinner className="size-4 border-white/40 border-t-white" /> : "Share PDF"}
++            </Button>
++            <Button variant="ghost" onClick={() => download("xlsx")} disabled={exporting !== null}>
++              {exporting === "xlsx" ? <Spinner className="size-4" /> : "Excel"}
++            </Button>
++          </div>
++        )}
++        {exportError && (
++          <p role="alert" className="mt-3 rounded-xl bg-red-50/80 px-3 py-2 text-sm text-red-700">
++            {exportError}
++          </p>
++        )}
++      </section>
++
++      {editing ? (
++        <section className="glass rounded-3xl p-4">
++          <p className="text-sm font-medium">Correction mode</p>
++          <p className="mt-1 text-xs text-brand-800/70">Tap students to change them, then give a reason. The correction is recorded permanently.</p>
++          <label htmlFor="reason" className="mt-3 block text-sm font-medium">
++            Reason
++          </label>
++          <textarea
++            id="reason"
++            className={`${inputClass} mt-1 h-20 text-sm`}
++            placeholder="e.g. Marked absent by mistake; he was in the hall"
++            value={reason}
++            onChange={(e) => setReason(e.target.value)}
++            maxLength={300}
++          />
++          {err && (
++            <p role="alert" className="mt-3 rounded-xl bg-red-50/80 px-3 py-2 text-sm text-red-700">
++              {err instanceof ApiError ? err.message : "Something went wrong"}{" "}
++              {conflict && (
++                <button onClick={onReload} className="font-medium underline">
++                  Reload
++                </button>
++              )}
++            </p>
++          )}
++          <div className="mt-4 flex gap-3">
++            <Button variant="ghost" className="flex-1" onClick={stopEditing}>
++              Cancel
++            </Button>
++            <Button className="flex-1" onClick={saveCorrection} disabled={!canSave}>
++              {correct.isPending ? (
++                <Spinner className="size-4 border-white/40 border-t-white" />
++              ) : (
++                `Save ${changes.size} change${changes.size === 1 ? "" : "s"}`
++              )}
++            </Button>
++          </div>
++        </section>
++      ) : (
++        <Button variant="ghost" className="w-full" onClick={() => setEditing(true)}>
++          Make a correction
++        </Button>
++      )}
++
++      <input
++        type="search"
++        className={inputClass}
++        placeholder="Search name or matric number"
++        value={search}
++        onChange={(e) => setSearch(e.target.value)}
++        aria-label="Search students"
++      />
++      <div className="flex gap-2" role="tablist">
++        {filters.map(([key, label]) => (
++          <button
++            key={key}
++            role="tab"
++            aria-selected={filter === key}
++            onClick={() => setFilter(key)}
++            className={`flex-1 rounded-2xl px-3 py-2 text-sm font-medium transition ${
++              filter === key ? "bg-brand-600 text-white shadow-md shadow-brand-600/30" : "glass text-brand-800"
++            }`}
++          >
++            {label}
++          </button>
++        ))}
++      </div>
++
++      {rows.length === 0 ? (
++        <p className="py-10 text-center text-sm text-brand-800/60">No students to show.</p>
++      ) : (
++        <ul className="glass divide-y divide-brand-100/70 overflow-hidden rounded-3xl">
++          {rows.map(({ s, n }) => (
++            <StudentRow
++              key={s.id}
++              student={s}
++              index={n}
++              present={presentNow(s.id, s.present)}
++              changed={changes.has(s.id)}
++              onToggle={editing ? () => toggle(s.id, s.present) : undefined}
++            />
++          ))}
++        </ul>
++      )}
++
++      <section>
++        <button onClick={() => setShowHistory((v) => !v)} className="px-1 text-sm font-semibold text-brand-700">
++          {showHistory ? "Hide history" : "Show history of this record"}
++        </button>
++        {showHistory && (
++          <div className="mt-3">
++            <AuditList sessionId={session.id} enabled />
++          </div>
++        )}
++      </section>
++    </div>
++  );
++}
+diff --git a/src/features/sessions/MarkingView.tsx b/src/features/sessions/MarkingView.tsx
+new file mode 100644
+index 0000000..4a88223
+--- /dev/null
++++ b/src/features/sessions/MarkingView.tsx
+@@ -0,0 +1,214 @@
++import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
++import { useNavigate } from "react-router-dom";
++import { ApiError } from "../../lib/api";
++import { percent } from "../../lib/format";
++import { Button } from "../../components/Button";
++import { Modal } from "../../components/Modal";
++import { Spinner } from "../../components/Spinner";
++import { inputClass } from "../../components/ui";
++import { AttendanceQueue, type SyncStatus } from "./AttendanceQueue";
++import { useDeleteSession, useLockSession } from "./hooks";
++import { StudentRow } from "./StudentRow";
++import type { SessionDetail } from "./sessions.api";
++
++type Filter = "all" | "absent" | "present";
++
++const syncLabel: Record<SyncStatus, { text: string; cls: string }> = {
++  saved: { text: "Saved", cls: "bg-green-100 text-green-800" },
++  saving: { text: "Saving…", cls: "bg-brand-100 text-brand-700" },
++  offline: { text: "Offline, will retry", cls: "bg-amber-100 text-amber-800" },
++  error: { text: "Not saved", cls: "bg-red-100 text-red-800" },
++};
++
++export function MarkingView({ data, onReload }: { data: SessionDetail; onReload: () => void }) {
++  const { session, students } = data;
++  const navigate = useNavigate();
++  const lock = useLockSession();
++  const del = useDeleteSession();
++
++  // The queue owns the on-screen attendance and the autosave. It is created once per session.
++  const [queue] = useState(() => new AttendanceQueue(session.id, students.filter((s) => s.present).map((s) => s.id)));
++  useEffect(() => {
++    queue.start();
++    return () => queue.dispose();
++  }, [queue]);
++  const snap = useSyncExternalStore(queue.subscribe, queue.getSnapshot);
++
++  // Warn before closing the tab while taps are still unsaved.
++  useEffect(() => {
++    if (snap.unsaved === 0) return;
++    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
++    window.addEventListener("beforeunload", warn);
++    return () => window.removeEventListener("beforeunload", warn);
++  }, [snap.unsaved]);
++
++  const [search, setSearch] = useState("");
++  const [filter, setFilter] = useState<Filter>("all");
++  const [lockOpen, setLockOpen] = useState(false);
++  const [lockError, setLockError] = useState<string | null>(null);
++  const [deleteOpen, setDeleteOpen] = useState(false);
++
++  const total = students.length;
++  const presentCount = snap.present.size;
++  const pct = percent(presentCount, total);
++
++  const rows = useMemo(() => {
++    const q = search.trim().toLowerCase();
++    return students
++      .map((s, i) => ({ s, n: i + 1 })) // numbers stay stable while filtering
++      .filter(({ s }) => {
++        const isPresent = snap.present.has(s.id);
++        if (filter === "present" && !isPresent) return false;
++        if (filter === "absent" && isPresent) return false;
++        return !q || s.name.toLowerCase().includes(q) || s.matricNumber.toLowerCase().includes(q);
++      });
++  }, [students, snap.present, search, filter]);
++
++  async function confirmLock() {
++    setLockError(null);
++    const saved = await queue.flushNow(); // everything must be on the server before it is locked
++    if (!saved) {
++      setLockError("Some taps haven't saved yet. Check your connection and try again.");
++      return;
++    }
++    try {
++      await lock.mutateAsync(session.id); // the page then switches to the locked view by itself
++    } catch (err) {
++      setLockError(err instanceof ApiError ? err.message : "Couldn't lock the session");
++    }
++  }
++
++  const sync = syncLabel[snap.status];
++  const filters: [Filter, string, number][] = [
++    ["all", "All", total],
++    ["absent", "Absent", total - presentCount],
++    ["present", "Present", presentCount],
++  ];
++
++  return (
++    <div className="space-y-4">
++      {/* Progress + actions */}
++      <section className="glass-strong rounded-3xl p-4">
++        <div className="flex items-start justify-between gap-3">
++          <div>
++            <p className="text-3xl font-semibold tabular-nums">
++              {presentCount}
++              <span className="text-lg font-normal text-brand-800/50"> / {total} present</span>
++            </p>
++            <p className="text-sm text-brand-800/70">{total - presentCount} absent</p>
++          </div>
++          <span role="status" className={`rounded-full px-3 py-1 text-xs font-medium ${sync.cls}`}>
++            {sync.text}
++            {snap.unsaved > 0 && snap.status !== "saving" ? ` (${snap.unsaved})` : ""}
++          </span>
++        </div>
++        <div className="mt-3 h-2.5 overflow-hidden rounded-full bg-brand-100">
++          <div className="h-full rounded-full bg-linear-to-r from-brand-500 to-present transition-all" style={{ width: `${pct}%` }} />
++        </div>
++
++        {snap.error && (
++          <div role="alert" className="mt-3 rounded-xl bg-red-50/80 px-3 py-2 text-sm text-red-700">
++            {snap.error}{" "}
++            <button onClick={onReload} className="font-medium underline">
++              Reload
++            </button>
++          </div>
++        )}
++
++        <Button className="mt-4 w-full" onClick={() => setLockOpen(true)} disabled={snap.status === "error"}>
++          Lock and finish
++        </Button>
++      </section>
++
++      <input
++        type="search"
++        className={inputClass}
++        placeholder="Search name or matric number"
++        value={search}
++        onChange={(e) => setSearch(e.target.value)}
++        aria-label="Search students"
++      />
++
++      <div className="flex gap-2" role="tablist">
++        {filters.map(([key, label, count]) => (
++          <button
++            key={key}
++            role="tab"
++            aria-selected={filter === key}
++            onClick={() => setFilter(key)}
++            className={`flex-1 rounded-2xl px-3 py-2 text-sm font-medium transition ${
++              filter === key ? "bg-brand-600 text-white shadow-md shadow-brand-600/30" : "glass text-brand-800"
++            }`}
++          >
++            {label} <span className="opacity-70">{count}</span>
++          </button>
++        ))}
++      </div>
++
++      {rows.length === 0 ? (
++        <p className="py-10 text-center text-sm text-brand-800/60">No students to show.</p>
++      ) : (
++        <ul className="glass divide-y divide-brand-100/70 overflow-hidden rounded-3xl">
++          {rows.map(({ s, n }) => (
++            <StudentRow key={s.id} student={s} index={n} present={snap.present.has(s.id)} onToggle={() => queue.toggle(s.id)} />
++          ))}
++        </ul>
++      )}
++
++      <div className="pt-2 text-center">
++        <button onClick={() => setDeleteOpen(true)} className="text-sm text-red-600 underline-offset-2 hover:underline">
++          Delete this session
++        </button>
++      </div>
++
++      <Modal open={lockOpen} onClose={() => !lock.isPending && setLockOpen(false)} title="Lock this attendance?">
++        <p className="text-sm text-brand-800/80">
++          <strong>{presentCount}</strong> present and <strong>{total - presentCount}</strong> absent. After locking, any change needs a
++          written reason and is recorded permanently.
++        </p>
++        {lockError && (
++          <p role="alert" className="mt-3 rounded-xl bg-red-50/80 px-3 py-2 text-sm text-red-700">
++            {lockError}
++          </p>
++        )}
++        <div className="mt-6 flex gap-3">
++          <Button variant="ghost" className="flex-1" onClick={() => setLockOpen(false)} disabled={lock.isPending}>
++            Keep marking
++          </Button>
++          <Button className="flex-1" onClick={confirmLock} disabled={lock.isPending}>
++            {lock.isPending ? <Spinner className="size-4 border-white/40 border-t-white" /> : "Lock"}
++          </Button>
++        </div>
++      </Modal>
++
++      <Modal open={deleteOpen} onClose={() => setDeleteOpen(false)} title="Delete this session?">
++        <p className="text-sm text-brand-800/80">Everything marked so far is discarded. Use this only if you opened it by mistake.</p>
++        {del.isError && <p className="mt-3 text-sm text-red-700">{del.error instanceof ApiError ? del.error.message : "Couldn't delete"}</p>}
++        <div className="mt-6 flex gap-3">
++          <Button variant="ghost" className="flex-1" onClick={() => setDeleteOpen(false)}>
++            Cancel
++          </Button>
++          <Button
++            variant="danger"
++            className="flex-1"
++            disabled={del.isPending}
++            onClick={() =>
++              del.mutate(session.id, {
++                onSuccess: () => {
++                  try {
++                    localStorage.removeItem(`attendance-pending:${session.id}`);
++                  } catch {
++                    /* ignore */
++                  }
++                  navigate("/sessions", { replace: true });
++                },
++              })
++            }
++          >
++            {del.isPending ? <Spinner className="size-4 border-white/40 border-t-white" /> : "Delete"}
++          </Button>
++        </div>
++      </Modal>
++    </div>
++  );
++}
+diff --git a/src/features/sessions/SessionCard.tsx b/src/features/sessions/SessionCard.tsx
+new file mode 100644
+index 0000000..3cafb97
+--- /dev/null
++++ b/src/features/sessions/SessionCard.tsx
+@@ -0,0 +1,29 @@
++import { Link } from "react-router-dom";
++import { formatDateTime, percent } from "../../lib/format";
++import { StatusPill } from "./StatusPill";
++import type { SessionHeader } from "./sessions.api";
++
++export function SessionCard({ s }: { s: SessionHeader }) {
++  const { present, roster } = s.counts;
++  return (
++    <li>
++      <Link to={`/sessions/${s.id}`} className="flex items-center gap-3 px-4 py-3.5 transition active:bg-white/50">
++        <div className="min-w-0 flex-1">
++          <p className="flex items-center gap-2">
++            <span className="font-mono text-sm font-semibold text-brand-700">{s.course.code ?? "Course"}</span>
++            <StatusPill status={s.status} />
++          </p>
++          <p className="truncate text-sm">{s.course.title}</p>
++          <p className="text-xs text-brand-800/60">{formatDateTime(s.startsAt)}</p>
++        </div>
++        <div className="text-right">
++          <p className="text-lg font-semibold tabular-nums">
++            {present}
++            <span className="text-sm font-normal text-brand-800/50">/{roster}</span>
++          </p>
++          <p className="text-xs text-brand-800/60">{percent(present, roster)}% present</p>
++        </div>
++      </Link>
++    </li>
++  );
++}
+diff --git a/src/features/sessions/SessionPage.tsx b/src/features/sessions/SessionPage.tsx
+new file mode 100644
+index 0000000..6872667
+--- /dev/null
++++ b/src/features/sessions/SessionPage.tsx
+@@ -0,0 +1,58 @@
++import { Link, useParams } from "react-router-dom";
++import { ApiError } from "../../lib/api";
++import { formatLongDateTime } from "../../lib/format";
++import { Button } from "../../components/Button";
++import { Spinner } from "../../components/Spinner";
++import { useSession } from "./hooks";
++import { LockedView } from "./LockedView";
++import { MarkingView } from "./MarkingView";
++import { StatusPill } from "./StatusPill";
++
++export function SessionPage() {
++  const { id = "" } = useParams();
++  const { data, isPending, isError, error, refetch } = useSession(id);
++
++  return (
++    <>
++      <Link to="/sessions" className="text-sm text-brand-700">
++        ← Sessions
++      </Link>
++
++      {isPending && (
++        <div className="grid place-items-center py-20">
++          <Spinner className="size-8" />
++        </div>
++      )}
++
++      {isError && (
++        <div className="glass mt-4 rounded-3xl p-6 text-center">
++          <p className="font-medium">{error instanceof ApiError && error.status === 404 ? "Session not found" : "Couldn't load this session"}</p>
++          <p className="mt-1 text-sm text-brand-800/70">{error instanceof ApiError ? error.message : "Try again."}</p>
++          <Button className="mt-4" onClick={() => refetch()}>
++            Try again
++          </Button>
++        </div>
++      )}
++
++      {data && (
++        <>
++          <div className="mt-2 mb-4">
++            <div className="flex items-center gap-2">
++              <h1 className="font-mono text-2xl font-semibold text-brand-700">{data.session.course.code}</h1>
++              <StatusPill status={data.session.status} />
++            </div>
++            <p className="text-sm">{data.session.course.title}</p>
++            <p className="text-xs text-brand-800/60">{formatLongDateTime(data.session.startsAt)}</p>
++          </div>
++
++          {/* key = status, so the marking screen is rebuilt cleanly when the session becomes locked */}
++          {data.session.status === "open" ? (
++            <MarkingView key={`${data.session.id}-open`} data={data} onReload={() => refetch()} />
++          ) : (
++            <LockedView key={`${data.session.id}-locked-${data.session.revision}`} data={data} onReload={() => refetch()} />
++          )}
++        </>
++      )}
++    </>
++  );
++}
+diff --git a/src/features/sessions/SessionsPage.tsx b/src/features/sessions/SessionsPage.tsx
+new file mode 100644
+index 0000000..9b44345
+--- /dev/null
++++ b/src/features/sessions/SessionsPage.tsx
+@@ -0,0 +1,85 @@
++import { useState } from "react";
++import { useNavigate, useSearchParams } from "react-router-dom";
++import { ApiError } from "../../lib/api";
++import { Button } from "../../components/Button";
++import { Spinner } from "../../components/Spinner";
++import { SessionCard } from "./SessionCard";
++import { StartSessionModal } from "./StartSessionModal";
++import { useSessions } from "./hooks";
++
++export function SessionsPage() {
++  const navigate = useNavigate();
++  const [params, setParams] = useSearchParams();
++  const { data, isPending, isError, error, refetch, fetchNextPage, hasNextPage, isFetchingNextPage } = useSessions();
++
++  const [startOpen, setStartOpen] = useState(params.get("start") === "1");
++  const [formKey, setFormKey] = useState(0);
++
++  const openStart = () => {
++    setFormKey((k) => k + 1);
++    setStartOpen(true);
++  };
++  const closeStart = () => {
++    setStartOpen(false);
++    if (params.has("start")) setParams({}, { replace: true });
++  };
++
++  const sessions = data?.pages.flatMap((p) => p.sessions) ?? [];
++
++  return (
++    <>
++      <div className="mb-5 flex items-end justify-between gap-3">
++        <div>
++          <h1 className="text-2xl font-semibold">Sessions</h1>
++          <p className="mt-1 text-sm text-brand-800/70">Open a lecture and mark who is in the hall.</p>
++        </div>
++        <Button onClick={openStart}>Start</Button>
++      </div>
++
++      {isPending && (
++        <div className="grid place-items-center py-16">
++          <Spinner className="size-8" />
++        </div>
++      )}
++
++      {isError && (
++        <div className="glass rounded-3xl p-6 text-center">
++          <p className="font-medium">Couldn't load sessions</p>
++          <p className="mt-1 text-sm text-brand-800/70">{error instanceof ApiError ? error.message : "Try again."}</p>
++          <Button className="mt-4" onClick={() => refetch()}>
++            Try again
++          </Button>
++        </div>
++      )}
++
++      {data && sessions.length === 0 && (
++        <div className="glass rounded-3xl px-6 py-14 text-center">
++          <p className="font-medium">No sessions yet</p>
++          <p className="mt-1 text-sm text-brand-800/60">Start one when your lecture begins.</p>
++          <Button className="mt-5" onClick={openStart}>
++            Start a session
++          </Button>
++        </div>
++      )}
++
++      {sessions.length > 0 && (
++        <>
++          <ul className="glass divide-y divide-brand-100/70 overflow-hidden rounded-3xl">
++            {sessions.map((s) => (
++              <SessionCard key={s.id} s={s} />
++            ))}
++          </ul>
++          {hasNextPage && (
++            <div className="mt-4 text-center">
++              <Button variant="ghost" onClick={() => fetchNextPage()} disabled={isFetchingNextPage}>
++                {isFetchingNextPage ? <Spinner className="size-4" /> : "Load more"}
++              </Button>
++            </div>
++          )}
++        </>
++      )}
++
++      <StartSessionModal key={formKey} open={startOpen} onClose={closeStart} onOpened={(id) => navigate(`/sessions/${id}`)} />
++    </>
++  );
++}
+diff --git a/src/features/sessions/StartSessionModal.tsx b/src/features/sessions/StartSessionModal.tsx
+new file mode 100644
+index 0000000..5753888
+--- /dev/null
++++ b/src/features/sessions/StartSessionModal.tsx
+@@ -0,0 +1,85 @@
++import { useState, type FormEvent } from "react";
++import { Link } from "react-router-dom";
++import { ApiError } from "../../lib/api";
++import { toLocalInputValue } from "../../lib/format";
++import { Button } from "../../components/Button";
++import { Modal } from "../../components/Modal";
++import { Spinner } from "../../components/Spinner";
++import { inputClass } from "../../components/ui";
++import { useCourses } from "../courses/hooks";
++import { useOpenSession } from "./hooks";
++
++type Props = { open: boolean; onClose: () => void; onOpened: (sessionId: string) => void };
++
++// The parent changes `key` on every open, so the form starts fresh with the current time.
++export function StartSessionModal({ open, onClose, onOpened }: Props) {
++  const courses = useCourses();
++  const openSession = useOpenSession();
++  const [courseId, setCourseId] = useState("");
++  const [when, setWhen] = useState(() => toLocalInputValue(new Date()));
++
++  async function onSubmit(e: FormEvent) {
++    e.preventDefault();
++    const session = await openSession
++      .mutateAsync({ courseId, startsAt: new Date(when).toISOString() })
++      .catch(() => null);
++    if (session) onOpened(session.id);
++  }
++
++  const err = openSession.error;
++  const existing = err instanceof ApiError ? (err.details as { sessionId?: string } | undefined)?.sessionId : undefined;
++  const noCourses = courses.data?.length === 0;
++
++  return (
++    <Modal open={open} onClose={onClose} title="Start a session">
++      {noCourses ? (
++        <div className="text-sm">
++          <p>You need at least one course first.</p>
++          <Link to="/courses" onClick={onClose} className="mt-4 inline-block rounded-2xl bg-brand-600 px-4 py-2.5 font-medium text-white">
++            Add a course
++          </Link>
++        </div>
++      ) : (
++        <form onSubmit={onSubmit} noValidate>
++          <label htmlFor="course" className="block text-sm font-medium">
++            Course
++          </label>
++          <select id="course" className={`${inputClass} mt-1`} value={courseId} onChange={(e) => setCourseId(e.target.value)} disabled={courses.isPending}>
++            <option value="">{courses.isPending ? "Loading…" : "Choose a course"}</option>
++            {courses.data?.map((c) => (
++              <option key={c.id} value={c.id}>
++                {c.code} · {c.title}
++              </option>
++            ))}
++          </select>
++
++          <label htmlFor="when" className="mt-4 block text-sm font-medium">
++            Date and time of the lecture
++          </label>
++          <input id="when" type="datetime-local" className={`${inputClass} mt-1`} value={when} onChange={(e) => setWhen(e.target.value)} />
++          <p className="mt-1 text-xs text-brand-800/60">Defaults to now. Change it if you are recording an earlier lecture.</p>
++
++          {err && (
++            <div role="alert" className="mt-4 rounded-xl bg-red-50/80 px-3 py-2 text-sm text-red-700">
++              {err instanceof ApiError ? err.message : "Something went wrong"}
++              {existing && (
++                <Link to={`/sessions/${existing}`} onClick={onClose} className="mt-1 block font-medium underline">
++                  Open that session
++                </Link>
++              )}
++            </div>
++          )}
++
++          <div className="mt-6 flex gap-3">
++            <Button variant="ghost" className="flex-1" onClick={onClose}>
++              Cancel
++            </Button>
++            <Button type="submit" className="flex-1" disabled={!courseId || !when || openSession.isPending}>
++              {openSession.isPending ? <Spinner className="size-4 border-white/40 border-t-white" /> : "Start"}
++            </Button>
++          </div>
++        </form>
++      )}
++    </Modal>
++  );
++}
+diff --git a/src/features/sessions/StatusPill.tsx b/src/features/sessions/StatusPill.tsx
+new file mode 100644
+index 0000000..6179838
+--- /dev/null
++++ b/src/features/sessions/StatusPill.tsx
+@@ -0,0 +1,13 @@
++import type { SessionStatus } from "./sessions.api";
++
++export function StatusPill({ status }: { status: SessionStatus }) {
++  return (
++    <span
++      className={`shrink-0 rounded-full px-2.5 py-0.5 text-xs font-medium ${
++        status === "open" ? "bg-amber-100 text-amber-800" : "bg-green-100 text-green-800"
++      }`}
++    >
++      {status === "open" ? "Open" : "Locked"}
++    </span>
++  );
++}
+diff --git a/src/features/sessions/StudentRow.tsx b/src/features/sessions/StudentRow.tsx
+new file mode 100644
+index 0000000..8df212e
+--- /dev/null
++++ b/src/features/sessions/StudentRow.tsx
+@@ -0,0 +1,42 @@
++import type { RosterStudent } from "./sessions.api";
++
++type Props = { student: RosterStudent; index: number; present: boolean; changed?: boolean; onToggle?: () => void };
++
++// One tappable row. Without onToggle it is a plain read-only row.
++export function StudentRow({ student, index, present, changed, onToggle }: Props) {
++  const body = (
++    <>
++      <span className="w-7 shrink-0 text-xs text-brand-800/40 tabular-nums">{index}</span>
++      <span className="min-w-0 flex-1 text-left">
++        <span className="block truncate font-medium">{student.name}</span>
++        <span className="block font-mono text-xs text-brand-800/60">{student.matricNumber}</span>
++      </span>
++      {changed && <span className="rounded-full bg-brand-100 px-2 py-0.5 text-[11px] font-medium text-brand-700">changed</span>}
++      <span
++        aria-hidden="true"
++        className={`grid size-8 shrink-0 place-items-center rounded-full text-sm font-bold transition ${
++          present ? "bg-present text-white shadow-md shadow-green-600/30" : "border-2 border-brand-200 text-transparent"
++        }`}
++      >
++        ✓
++      </span>
++    </>
++  );
++
++  const tint = present ? "bg-green-50/60" : "";
++
++  if (!onToggle) return <li className={`flex items-center gap-3 px-4 py-3 ${tint}`}>{body}</li>;
++
++  return (
++    <li>
++      <button
++        role="checkbox"
++        aria-checked={present}
++        onClick={onToggle}
++        className={`flex min-h-16 w-full items-center gap-3 px-4 py-3 text-left transition active:bg-brand-100/60 ${tint}`}
++      >
++        {body}
++      </button>
++    </li>
++  );
++}
+diff --git a/src/features/sessions/deliver.ts b/src/features/sessions/deliver.ts
+new file mode 100644
+index 0000000..a3a209e
+--- /dev/null
++++ b/src/features/sessions/deliver.ts
+@@ -0,0 +1,25 @@
++// Phones: open the share sheet, so the rep can send the PDF straight to the lecturer on WhatsApp/email.
++// Computers: save the file.
++export async function deliverFile(blob: Blob, filename: string) {
++  const file = new File([blob], filename, { type: blob.type });
++  const isPhone = window.matchMedia("(pointer: coarse)").matches;
++
++  if (isPhone && navigator.canShare?.({ files: [file] })) {
++    try {
++      await navigator.share({ files: [file], title: filename });
++      return;
++    } catch (err) {
++      if (err instanceof DOMException && err.name === "AbortError") return; // she closed the share sheet
++      /* otherwise fall through to a normal download */
++    }
++  }
++
++  const url = URL.createObjectURL(blob);
++  const a = document.createElement("a");
++  a.href = url;
++  a.download = filename;
++  document.body.append(a);
++  a.click();
++  a.remove();
++  setTimeout(() => URL.revokeObjectURL(url), 10_000);
++}
+diff --git a/src/features/sessions/hooks.ts b/src/features/sessions/hooks.ts
+new file mode 100644
+index 0000000..35b98d3
+--- /dev/null
++++ b/src/features/sessions/hooks.ts
+@@ -0,0 +1,53 @@
++import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
++import { sessionsApi, type Changes } from "./sessions.api";
++
++export const useSessions = () =>
++  useInfiniteQuery({
++    queryKey: ["sessions"],
++    queryFn: ({ pageParam }) => sessionsApi.list(pageParam),
++    initialPageParam: 1,
++    getNextPageParam: (last) => (last.page < last.totalPages ? last.page + 1 : undefined),
++  });
++
++export const useSession = (id: string) =>
++  useQuery({
++    queryKey: ["session", id],
++    queryFn: () => sessionsApi.get(id),
++    // The marking screen keeps its own local state; don't let a background refetch replace it mid-lecture.
++    staleTime: Infinity,
++    refetchOnMount: "always",
++  });
++
++export const useAudit = (id: string, enabled: boolean) =>
++  useQuery({ queryKey: ["session", id, "audit"], queryFn: () => sessionsApi.audit(id), enabled });
++
++function useRefreshSessions() {
++  const qc = useQueryClient();
++  return (id?: string) => {
++    qc.invalidateQueries({ queryKey: ["sessions"] });
++    if (id) qc.invalidateQueries({ queryKey: ["session", id] });
++  };
++}
++
++export function useOpenSession() {
++  const refresh = useRefreshSessions();
++  return useMutation({ mutationFn: sessionsApi.open, onSuccess: () => refresh() });
++}
++
++export function useLockSession() {
++  const refresh = useRefreshSessions();
++  return useMutation({ mutationFn: (id: string) => sessionsApi.lock(id), onSuccess: (_s, id) => refresh(id) });
++}
++
++export function useCorrectSession(id: string) {
++  const refresh = useRefreshSessions();
++  return useMutation({
++    mutationFn: (input: Changes & { reason: string }) => sessionsApi.correct(id, input),
++    onSuccess: () => refresh(id),
++  });
++}
++
++export function useDeleteSession() {
++  const refresh = useRefreshSessions();
++  return useMutation({ mutationFn: (id: string) => sessionsApi.remove(id), onSuccess: () => refresh() });
++}
+diff --git a/src/features/sessions/sessions.api.ts b/src/features/sessions/sessions.api.ts
+new file mode 100644
+index 0000000..5afcb0a
+--- /dev/null
++++ b/src/features/sessions/sessions.api.ts
+@@ -0,0 +1,55 @@
++import { api, apiBlob } from "../../lib/api";
++
++export type SessionStatus = "open" | "locked";
++
++export type SessionHeader = {
++  id: string;
++  course: { id: string; code?: string; title?: string };
++  startsAt: string;
++  status: SessionStatus;
++  lockedAt: string | null;
++  revision: number;
++  counts: { roster: number; present: number; absent: number };
++};
++
++export type SessionPage = { sessions: SessionHeader[]; page: number; limit: number; total: number; totalPages: number };
++
++export type RosterStudent = { id: string; name: string; matricNumber: string; present: boolean };
++export type SessionDetail = { session: SessionHeader; students: RosterStudent[] };
++
++type Person = { id: string; name?: string; matricNumber?: string };
++export type AuditEntry = {
++  at: string;
++  action: "lock" | "edit_after_lock";
++  reason: string | null;
++  actor: string;
++  added: Person[];
++  removed: Person[];
++};
++
++export type Changes = { add: string[]; remove: string[] };
++
++// All session endpoints live here, matching the backend's /api/sessions routes.
++export const sessionsApi = {
++  list: (page: number) => api<SessionPage>(`/sessions?limit=20&page=${page}`),
++  get: (id: string) => api<SessionDetail>(`/sessions/${id}`),
++  audit: (id: string) => api<{ entries: AuditEntry[] }>(`/sessions/${id}/audit`).then((d) => d.entries),
++
++  open: (input: { courseId: string; startsAt?: string }) =>
++    api<{ session: SessionHeader }>("/sessions", { method: "POST", body: input }).then((d) => d.session),
++
++  mark: (id: string, changes: Changes) =>
++    api<{ present: number; revision: number }>(`/sessions/${id}/attendance`, { method: "PATCH", body: changes }),
++
++  lock: (id: string) => api<{ session: SessionHeader }>(`/sessions/${id}/lock`, { method: "POST" }).then((d) => d.session),
++
++  correct: (id: string, input: Changes & { reason: string }) =>
++    api<{ session: SessionHeader; applied: { added: number; removed: number } }>(`/sessions/${id}/corrections`, {
++      method: "POST",
++      body: input,
++    }),
++
++  remove: (id: string) => api<unknown>(`/sessions/${id}`, { method: "DELETE" }),
++
++  download: (id: string, kind: "pdf" | "xlsx") => apiBlob(`/exports/sessions/${id}/${kind}`),
++};
+diff --git a/src/lib/api.ts b/src/lib/api.ts
+index 5a3fd4e..8d13afc 100644
+--- a/src/lib/api.ts
++++ b/src/lib/api.ts
+@@ -75,7 +75,8 @@ export function refreshSession(): Promise<SessionData | null> {
+ 
+ type Options = { method?: string; body?: unknown; auth?: boolean };
+ 
+-export async function api<T>(path: string, { method = "GET", body, auth = true }: Options = {}): Promise<T> {
++// Sends the request with the access token; on a 401 refreshes once and retries once.
++async function request(path: string, { method = "GET", body, auth = true }: Options = {}): Promise<Response> {
+   const send = () =>
+     fetch(`${BASE}${path}`, {
+       method,
+@@ -98,6 +99,17 @@ export async function api<T>(path: string, { method = "GET", body, auth = true }
+     if (session) res = await send();
+     else onSessionExpired?.();
+   }
++  return res;
++}
++
++export async function api<T>(path: string, options: Options = {}): Promise<T> {
++  return parse<T>(await request(path, options));
++}
+ 
+-  return parse<T>(res);
++// For file downloads (PDF / Excel): same login and refresh handling, but the body is a file.
++export async function apiBlob(path: string): Promise<{ blob: Blob; filename: string | null }> {
++  const res = await request(path);
++  if (!res.ok) await parse(res); // throws the API's error message
++  const match = /filename="?([^";]+)"?/i.exec(res.headers.get("Content-Disposition") ?? "");
++  return { blob: await res.blob(), filename: match?.[1] ?? null };
+ }
+diff --git a/src/lib/format.ts b/src/lib/format.ts
+new file mode 100644
+index 0000000..b6e979c
+--- /dev/null
++++ b/src/lib/format.ts
+@@ -0,0 +1,13 @@
++export const formatDateTime = (iso: string) =>
++  new Date(iso).toLocaleString(undefined, { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
++
++export const formatLongDateTime = (iso: string) =>
++  new Date(iso).toLocaleString(undefined, { weekday: "long", day: "numeric", month: "long", year: "numeric", hour: "numeric", minute: "2-digit" });
++
++export const percent = (part: number, whole: number) => (whole > 0 ? Math.round((part / whole) * 100) : 0);
++
++// <input type="datetime-local"> wants "YYYY-MM-DDTHH:mm" in the device's own time zone.
++export function toLocalInputValue(d: Date): string {
++  const pad = (n: number) => String(n).padStart(2, "0");
++  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
++}
+diff --git a/src/pages/NotFoundPage.tsx b/src/pages/NotFoundPage.tsx
+new file mode 100644
+index 0000000..94c5124
+--- /dev/null
++++ b/src/pages/NotFoundPage.tsx
+@@ -0,0 +1,6 @@
++export const NotFoundPage = () => (
++  <div className="mb-5">
++    <h1 className="text-2xl font-semibold">Page not found</h1>
++    <p className="mt-1 text-sm text-brand-800/70">That page doesn't exist.</p>
++  </div>
++);
+diff --git a/src/pages/Placeholders.tsx b/src/pages/Placeholders.tsx
+deleted file mode 100644
+index ef67ad4..0000000
+--- a/src/pages/Placeholders.tsx
++++ /dev/null
+@@ -1,30 +0,0 @@
+-function PageHeader({ title, subtitle }: { title: string; subtitle: string }) {
+-  return (
+-    <div className="mb-5">
+-      <h1 className="text-2xl font-semibold">{title}</h1>
+-      <p className="mt-1 text-sm text-brand-800/70">{subtitle}</p>
+-    </div>
+-  );
+-}
+-
+-function ComingSoon({ what }: { what: string }) {
+-  return (
+-    <div className="glass grid place-items-center rounded-3xl px-6 py-14 text-center">
+-      <p className="font-medium">{what}</p>
+-      <p className="mt-1 text-sm text-brand-800/60">Coming soon</p>
+-    </div>
+-  );
+-}
+-
+-export const SessionsPage = () => (
+-  <>
+-    <PageHeader title="Sessions" subtitle="Open a lecture and mark who is in the hall." />
+-    <ComingSoon what="Sessions" />
+-  </>
+-);
+-
+-export const NotFoundPage = () => (
+-  <>
+-    <PageHeader title="Page not found" subtitle="That page doesn't exist." />
+-  </>
+-);

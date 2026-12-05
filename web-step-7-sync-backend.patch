@@ -1,0 +1,162 @@
+diff --git a/src/features/courses/CourseFormModal.tsx b/src/features/courses/CourseFormModal.tsx
+index c7b8e34..b64396e 100644
+--- a/src/features/courses/CourseFormModal.tsx
++++ b/src/features/courses/CourseFormModal.tsx
+@@ -24,7 +24,9 @@ export function CourseFormModal({ open, onClose, course }: Props) {
+     else await create.mutateAsync(input).then(onClose, () => {});
+   }
+ 
+-  const error = mutation.error instanceof ApiError ? mutation.error.message : mutation.error ? "Something went wrong" : null;
++  const err = mutation.error;
++  const error =
++    err instanceof ApiError ? (err.code === "DUPLICATE" ? "A course with this code already exists." : err.message) : err ? "Something went wrong" : null;
+ 
+   return (
+     <Modal open={open} onClose={onClose} title={course ? "Edit course" : "Add course"}>
+diff --git a/src/features/students/ImportPage.tsx b/src/features/students/ImportPage.tsx
+index a3b085c..5b5243f 100644
+--- a/src/features/students/ImportPage.tsx
++++ b/src/features/students/ImportPage.tsx
+@@ -11,11 +11,17 @@ import { studentsApi, type ImportPreview, type PreviewRow } from "./students.api
+ type Mode = "paste" | "file";
+ 
+ const badge: Record<PreviewRow["status"], string> = {
+-  new: "bg-green-100 text-green-800",
+-  duplicate: "bg-amber-100 text-amber-800",
++  valid: "bg-green-100 text-green-800",
++  already_exists: "bg-amber-100 text-amber-800",
++  duplicate_in_file: "bg-amber-100 text-amber-800",
+   invalid: "bg-red-100 text-red-800",
+ };
+-const badgeLabel: Record<PreviewRow["status"], string> = { new: "New", duplicate: "Duplicate", invalid: "Invalid" };
++const badgeLabel: Record<PreviewRow["status"], string> = {
++  valid: "New",
++  already_exists: "Exists",
++  duplicate_in_file: "Repeated",
++  invalid: "Invalid",
++};
+ 
+ const errMsg = (e: unknown) => (e instanceof ApiError ? e.message : e ? "Something went wrong" : null);
+ 
+@@ -32,7 +38,7 @@ export function ImportPage() {
+   });
+   const confirm = useConfirmImport();
+ 
+-  const newRows = preview?.rows.filter((r) => r.status === "new") ?? [];
++  const newRows = preview?.rows.filter((r) => r.status === "valid") ?? [];
+   const canPreview = mode === "paste" ? text.trim().length > 0 : file !== null;
+ 
+   function reset() {
+@@ -43,7 +49,7 @@ export function ImportPage() {
+ 
+   function doConfirm() {
+     const students = newRows.map((r) => ({ name: r.name, matricNumber: r.matricNumber }));
+-    confirm.mutate(students, { onSuccess: (res) => navigate("/students", { state: { imported: res.created } }) });
++    confirm.mutate(students, { onSuccess: (res) => navigate("/students", { state: { imported: res.inserted } }) });
+   }
+ 
+   return (
+@@ -85,7 +91,7 @@ export function ImportPage() {
+             <>
+               <input
+                 type="file"
+-                accept=".xlsx,.xls,.csv"
++                accept=".xlsx,.csv,.txt"
+                 onChange={(e) => setFile(e.target.files?.[0] ?? null)}
+                 className="block w-full text-sm file:mr-3 file:rounded-xl file:border-0 file:bg-brand-600 file:px-4 file:py-2 file:text-sm file:font-medium file:text-white"
+                 aria-label="Class list file"
+@@ -109,20 +115,22 @@ export function ImportPage() {
+       {preview && (
+         <div className="mt-5">
+           <div className="flex flex-wrap gap-2 text-sm">
+-            <span className={`rounded-full px-3 py-1 ${badge.new}`}>{preview.summary.new} new</span>
+-            <span className={`rounded-full px-3 py-1 ${badge.duplicate}`}>{preview.summary.duplicate} duplicate</span>
++            <span className={`rounded-full px-3 py-1 ${badge.valid}`}>{preview.summary.valid} new</span>
++            <span className={`rounded-full px-3 py-1 ${badge.already_exists}`}>
++              {preview.summary.alreadyExists + preview.summary.duplicateInFile} skipped
++            </span>
+             <span className={`rounded-full px-3 py-1 ${badge.invalid}`}>{preview.summary.invalid} invalid</span>
+           </div>
+-          <p className="mt-2 text-xs text-brand-800/60">Only the new rows are imported. Duplicates and invalid rows are skipped.</p>
++          <p className="mt-2 text-xs text-brand-800/60">Only the new rows are imported. Students already in the list, repeated rows, and invalid rows are skipped.</p>
+ 
+           <ul className="glass mt-4 divide-y divide-brand-100/80 overflow-hidden rounded-3xl">
+             {preview.rows.map((r) => (
+-              <li key={r.line} className="flex items-center gap-3 px-4 py-2.5">
+-                <span className="w-7 shrink-0 text-xs text-brand-800/40">{r.line}</span>
++              <li key={r.row} className="flex items-center gap-3 px-4 py-2.5">
++                <span className="w-7 shrink-0 text-xs text-brand-800/40">{r.row}</span>
+                 <div className="min-w-0 flex-1">
+                   <p className="truncate text-sm font-medium">{r.name || "(no name)"}</p>
+                   <p className="font-mono text-xs text-brand-800/60">{r.matricNumber || "(no matric number)"}</p>
+-                  {r.reason && <p className="text-xs text-red-700">{r.reason}</p>}
++                  {r.reason && <p className={`text-xs ${r.status === "invalid" ? "text-red-700" : "text-amber-700"}`}>{r.reason}</p>}
+                 </div>
+                 <span className={`shrink-0 rounded-full px-2.5 py-0.5 text-xs font-medium ${badge[r.status]}`}>{badgeLabel[r.status]}</span>
+               </li>
+diff --git a/src/features/students/StudentFormModal.tsx b/src/features/students/StudentFormModal.tsx
+index 5f472a2..a05168a 100644
+--- a/src/features/students/StudentFormModal.tsx
++++ b/src/features/students/StudentFormModal.tsx
+@@ -24,7 +24,9 @@ export function StudentFormModal({ open, onClose, student }: Props) {
+     else await create.mutateAsync(input).then(onClose, () => {});
+   }
+ 
+-  const error = mutation.error instanceof ApiError ? mutation.error.message : mutation.error ? "Something went wrong" : null;
++  const err = mutation.error;
++  const error =
++    err instanceof ApiError ? (err.code === "DUPLICATE" ? "A student with this matric number already exists. If you removed them earlier, they are still on file." : err.message) : err ? "Something went wrong" : null;
+ 
+   return (
+     <Modal open={open} onClose={onClose} title={student ? "Edit student" : "Add student"}>
+diff --git a/src/features/students/students.api.ts b/src/features/students/students.api.ts
+index 994c99e..0fc4c49 100644
+--- a/src/features/students/students.api.ts
++++ b/src/features/students/students.api.ts
+@@ -3,17 +3,19 @@ import { api } from "../../lib/api";
+ export type Student = { id: string; name: string; matricNumber: string };
+ export type StudentInput = { name: string; matricNumber: string };
+ 
++export type PreviewStatus = "valid" | "invalid" | "duplicate_in_file" | "already_exists";
++
+ export type PreviewRow = {
+-  line: number;
++  row: number;
+   name: string;
+   matricNumber: string;
+-  status: "new" | "duplicate" | "invalid";
++  status: PreviewStatus;
+   reason?: string;
+ };
+ 
+ export type ImportPreview = {
++  summary: { total: number; valid: number; invalid: number; duplicateInFile: number; alreadyExists: number };
+   rows: PreviewRow[];
+-  summary: { total: number; new: number; duplicate: number; invalid: number };
+ };
+ 
+ /*
+@@ -21,7 +23,15 @@ export type ImportPreview = {
+  * response shapes differ from these, this is the only place that needs changing.
+  */
+ export const studentsApi = {
+-  list: () => api<{ students: Student[] }>("/students").then((d) => d.students),
++  // The API returns pages (max 200 each); fetch them all so the whole class is on screen.
++  list: async () => {
++    const all: Student[] = [];
++    for (let page = 1; ; page++) {
++      const d = await api<{ students: Student[]; totalPages: number }>(`/students?limit=200&page=${page}`);
++      all.push(...d.students);
++      if (page >= d.totalPages) return all;
++    }
++  },
+ 
+   create: (input: StudentInput) =>
+     api<{ student: Student }>("/students", { method: "POST", body: input }).then((d) => d.student),
+@@ -40,5 +50,5 @@ export const studentsApi = {
+   },
+ 
+   confirmImport: (students: StudentInput[]) =>
+-    api<{ created: number }>("/students/import/confirm", { method: "POST", body: { students } }),
++    api<{ inserted: number }>("/students/import/confirm", { method: "POST", body: { students } }),
+ };

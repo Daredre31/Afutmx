@@ -24,7 +24,9 @@ export function CourseFormModal({ open, onClose, course }: Props) {
     else await create.mutateAsync(input).then(onClose, () => {});
   }
 
-  const error = mutation.error instanceof ApiError ? mutation.error.message : mutation.error ? "Something went wrong" : null;
+  const err = mutation.error;
+  const error =
+    err instanceof ApiError ? (err.code === "DUPLICATE" ? "A course with this code already exists." : err.message) : err ? "Something went wrong" : null;
 
   return (
     <Modal open={open} onClose={onClose} title={course ? "Edit course" : "Add course"}>

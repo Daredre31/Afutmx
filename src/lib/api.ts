@@ -75,7 +75,8 @@ export function refreshSession(): Promise<SessionData | null> {
 
 type Options = { method?: string; body?: unknown; auth?: boolean };
 
-export async function api<T>(path: string, { method = "GET", body, auth = true }: Options = {}): Promise<T> {
+// Sends the request with the access token; on a 401 refreshes once and retries once.
+async function request(path: string, { method = "GET", body, auth = true }: Options = {}): Promise<Response> {
   const send = () =>
     fetch(`${BASE}${path}`, {
       method,
@@ -98,6 +99,17 @@ export async function api<T>(path: string, { method = "GET", body, auth = true }
     if (session) res = await send();
     else onSessionExpired?.();
   }
+  return res;
+}
 
-  return parse<T>(res);
+export async function api<T>(path: string, options: Options = {}): Promise<T> {
+  return parse<T>(await request(path, options));
+}
+
+// For file downloads (PDF / Excel): same login and refresh handling, but the body is a file.
+export async function apiBlob(path: string): Promise<{ blob: Blob; filename: string | null }> {
+  const res = await request(path);
+  if (!res.ok) await parse(res); // throws the API's error message
+  const match = /filename="?([^";]+)"?/i.exec(res.headers.get("Content-Disposition") ?? "");
+  return { blob: await res.blob(), filename: match?.[1] ?? null };
 }

@@ -11,11 +11,17 @@ import { studentsApi, type ImportPreview, type PreviewRow } from "./students.api
 type Mode = "paste" | "file";
 
 const badge: Record<PreviewRow["status"], string> = {
-  new: "bg-green-100 text-green-800",
-  duplicate: "bg-amber-100 text-amber-800",
+  valid: "bg-green-100 text-green-800",
+  already_exists: "bg-amber-100 text-amber-800",
+  duplicate_in_file: "bg-amber-100 text-amber-800",
   invalid: "bg-red-100 text-red-800",
 };
-const badgeLabel: Record<PreviewRow["status"], string> = { new: "New", duplicate: "Duplicate", invalid: "Invalid" };
+const badgeLabel: Record<PreviewRow["status"], string> = {
+  valid: "New",
+  already_exists: "Exists",
+  duplicate_in_file: "Repeated",
+  invalid: "Invalid",
+};
 
 const errMsg = (e: unknown) => (e instanceof ApiError ? e.message : e ? "Something went wrong" : null);
 
@@ -32,7 +38,7 @@ export function ImportPage() {
   });
   const confirm = useConfirmImport();
 
-  const newRows = preview?.rows.filter((r) => r.status === "new") ?? [];
+  const newRows = preview?.rows.filter((r) => r.status === "valid") ?? [];
   const canPreview = mode === "paste" ? text.trim().length > 0 : file !== null;
 
   function reset() {
@@ -43,7 +49,7 @@ export function ImportPage() {
 
   function doConfirm() {
     const students = newRows.map((r) => ({ name: r.name, matricNumber: r.matricNumber }));
-    confirm.mutate(students, { onSuccess: (res) => navigate("/students", { state: { imported: res.created } }) });
+    confirm.mutate(students, { onSuccess: (res) => navigate("/students", { state: { imported: res.inserted } }) });
   }
 
   return (
@@ -85,7 +91,7 @@ export function ImportPage() {
             <>
               <input
                 type="file"
-                accept=".xlsx,.xls,.csv"
+                accept=".xlsx,.csv,.txt"
                 onChange={(e) => setFile(e.target.files?.[0] ?? null)}
                 className="block w-full text-sm file:mr-3 file:rounded-xl file:border-0 file:bg-brand-600 file:px-4 file:py-2 file:text-sm file:font-medium file:text-white"
                 aria-label="Class list file"
@@ -109,20 +115,22 @@ export function ImportPage() {
       {preview && (
         <div className="mt-5">
           <div className="flex flex-wrap gap-2 text-sm">
-            <span className={`rounded-full px-3 py-1 ${badge.new}`}>{preview.summary.new} new</span>
-            <span className={`rounded-full px-3 py-1 ${badge.duplicate}`}>{preview.summary.duplicate} duplicate</span>
+            <span className={`rounded-full px-3 py-1 ${badge.valid}`}>{preview.summary.valid} new</span>
+            <span className={`rounded-full px-3 py-1 ${badge.already_exists}`}>
+              {preview.summary.alreadyExists + preview.summary.duplicateInFile} skipped
+            </span>
             <span className={`rounded-full px-3 py-1 ${badge.invalid}`}>{preview.summary.invalid} invalid</span>
           </div>
-          <p className="mt-2 text-xs text-brand-800/60">Only the new rows are imported. Duplicates and invalid rows are skipped.</p>
+          <p className="mt-2 text-xs text-brand-800/60">Only the new rows are imported. Students already in the list, repeated rows, and invalid rows are skipped.</p>
 
           <ul className="glass mt-4 divide-y divide-brand-100/80 overflow-hidden rounded-3xl">
             {preview.rows.map((r) => (
-              <li key={r.line} className="flex items-center gap-3 px-4 py-2.5">
-                <span className="w-7 shrink-0 text-xs text-brand-800/40">{r.line}</span>
+              <li key={r.row} className="flex items-center gap-3 px-4 py-2.5">
+                <span className="w-7 shrink-0 text-xs text-brand-800/40">{r.row}</span>
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-sm font-medium">{r.name || "(no name)"}</p>
                   <p className="font-mono text-xs text-brand-800/60">{r.matricNumber || "(no matric number)"}</p>
-                  {r.reason && <p className="text-xs text-red-700">{r.reason}</p>}
+                  {r.reason && <p className={`text-xs ${r.status === "invalid" ? "text-red-700" : "text-amber-700"}`}>{r.reason}</p>}
                 </div>
                 <span className={`shrink-0 rounded-full px-2.5 py-0.5 text-xs font-medium ${badge[r.status]}`}>{badgeLabel[r.status]}</span>
               </li>

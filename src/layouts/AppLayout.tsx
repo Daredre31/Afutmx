@@ -2,13 +2,14 @@ import { useState, type ReactNode } from "react";
 import { NavLink, Outlet } from "react-router-dom";
 import { useAuth } from "../features/auth/AuthContext";
 import { Avatar } from "../components/Avatar";
-import { CoursesIcon, HomeIcon, SessionsIcon, StudentsIcon } from "../components/icons";
+import { CoursesIcon, HomeIcon, ReportsIcon, SessionsIcon, StudentsIcon } from "../components/icons";
 import { useOnline } from "../lib/useOnline";
 import { AccountModal } from "./AccountModal";
 
 const NAV: { to: string; label: string; icon: ReactNode; end?: boolean }[] = [
   { to: "/", label: "Home", icon: <HomeIcon />, end: true },
   { to: "/sessions", label: "Sessions", icon: <SessionsIcon /> },
+  { to: "/reports", label: "Reports", icon: <ReportsIcon /> },
   { to: "/students", label: "Students", icon: <StudentsIcon /> },
   { to: "/courses", label: "Courses", icon: <CoursesIcon /> },
 ];

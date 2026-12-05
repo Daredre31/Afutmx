@@ -57,3 +57,9 @@ export const LogoutIcon = (p: SVGProps<SVGSVGElement>) => (
     <path d="M15 8l4 4-4 4M19 12H9" />
   </Icon>
 );
+
+export const ReportsIcon = (p: SVGProps<SVGSVGElement>) => (
+  <Icon {...p}>
+    <path d="M4 20V10M10 20V4M16 20v-7M22 20H2" />
+  </Icon>
+);

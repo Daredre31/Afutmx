@@ -5,6 +5,7 @@ import { AppLayout } from "./layouts/AppLayout";
 import { NotFoundPage } from "./pages/NotFoundPage";
 import { SessionsPage } from "./features/sessions/SessionsPage";
 import { SessionPage } from "./features/sessions/SessionPage";
+import { ReportsPage } from "./features/reports/ReportsPage";
 import { HomePage } from "./features/home/HomePage";
 import { CoursesPage } from "./features/courses/CoursesPage";
 import { StudentsPage } from "./features/students/StudentsPage";
@@ -19,6 +20,7 @@ export default function App() {
           <Route path="/" element={<HomePage />} />
           <Route path="/sessions" element={<SessionsPage />} />
           <Route path="/sessions/:id" element={<SessionPage />} />
+          <Route path="/reports" element={<ReportsPage />} />
           <Route path="/students" element={<StudentsPage />} />
           <Route path="/students/import" element={<ImportPage />} />
           <Route path="/courses" element={<CoursesPage />} />
